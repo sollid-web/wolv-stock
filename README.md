@@ -6,6 +6,12 @@ WOLV Spot Lens is a BNB Smart Chain (**BSC**) tokenized-stock discovery, price-g
 
 > A displayed spread is not guaranteed profit. It may reflect fees, gas, liquidity, slippage, quote age, market-session differences, or execution changes.
 
+## Product boundary
+
+WOLV's primary product is the **manual BSC mainnet tokenized-stock flow**: discover Ondo and bStocks representations, request a USDT quote, compare it with reference data, then review and authorize a trade in the user's wallet. Quote availability depends on the asset, venue, amount, and current liquidity; a listed price is not proof that a trade can be quoted or filled.
+
+The autonomous agent is a separate BSC **testnet** system, not an automated mode of that manual flow. It uses a Kernel smart account, an owner-installed policy, a delegated signer, a persistent worker, Chainlink feeds, and PancakeSwap V2. It currently trades native BNB into a configured test token; it does not reuse the manual USDT quote/order path. See [the product and runtime boundaries](./docs/ARCHITECTURE.md).
+
 [![Live application](https://img.shields.io/badge/Live%20application-wolv.space-FFC700?style=flat&labelColor=0A0D14)](https://www.wolv.space)
 [![BNB Smart Chain](https://img.shields.io/badge/Network-BNB%20Smart%20Chain-F3BA2F?style=flat&labelColor=0A0D14)](https://www.bnbchain.org/en)
 [![Main track](https://img.shields.io/badge/Track-Tokenized%20Stocks-FFC700?style=flat&labelColor=0A0D14)](https://www.bnbchain.org/en/hackathons/tokenized-stocks)
@@ -27,24 +33,24 @@ Tokenized-stock users often see a reference price without knowing whether that p
 
 The product is designed for Web2 users who need a clear explanation before they encounter wallet approval and transaction confirmation.
 
-## Current live deployment
+## Product screenshots
 
-The following screenshots were captured from the live application on **9 October 2026** after verifying the current upstream commit and successful Vercel deployment:
+These are archival screenshots captured from the live application on **9 October 2026**. They show the UI at that time, not the current deployment or current quote availability:
 
 - Repository commit: [`d41731d`](https://github.com/sollid-web/wolv-stock/commit/d41731d73fdf9d8c7815b8dbbc9527bfc66a534a)
 - Vercel deployment: [completed successfully](https://vercel.com/ozoani/wolv-stock/2hLzFWePkuFrpHWvMiAXBWTUZKba)
 
 ### Homepage and WOLV AI entry point
 
-![Current WOLV Spot Lens homepage showing the executable-price monitor, market-status context, and WOLV AI entry point](./docs/screenshots/wolv-live-home.webp)
+![WOLV Spot Lens homepage showing the executable-price monitor, market-status context, and WOLV AI entry point](./docs/screenshots/wolv-live-home.webp)
 
 ### Cross-venue gap monitor
 
-![Current WOLV gap monitor showing normalized executable prices, venue status, and session-mismatch warnings](./docs/screenshots/wolv-live-gap.webp)
+![WOLV gap monitor showing normalized executable prices, venue status, and session-mismatch warnings](./docs/screenshots/wolv-live-gap.webp)
 
 ### User-controlled trade route
 
-![Current WOLV trade route showing the BSC Smart Router, spot-only guard, venue comparison, and wallet connection step](./docs/screenshots/wolv-live-trade.webp)
+![WOLV trade route showing the BSC Smart Router, spot-only guard, venue comparison, and wallet connection step](./docs/screenshots/wolv-live-trade.webp)
 
 ## What is implemented
 
@@ -63,12 +69,17 @@ The following screenshots were captured from the live application on **9 October
 - Request a fresh quote for a supported asset and trade amount.
 - Enforce the Binance minimum order requirement at the application boundary.
 - Validate spot eligibility, addresses, amounts, chain, quote freshness, and quote binding.
-- Prepare swap or RFQ flows according to the returned execution mode.
+- Present manual USDT quote and trade paths for supported Ondo and bStocks assets; route and liquidity availability are provider-dependent.
 - Simulate supported transactions before wallet approval.
-- Revalidate the prepared transaction and run the applicable preflight before wallet approval/signing; the current normal `SWAP` path reuses the prepared calldata from `/api/swap` rather than fetching a new payload immediately before signing.
 - Ask the connected wallet to approve and broadcast; WOLV does not custody private keys.
 - Show wallet-prompt, submitted, pending, confirmed, failed, and user-rejected states.
 - Read the BSC receipt and expose transaction evidence for verification.
+
+### Source and deployment discrepancy
+
+The manual mainnet flow is WOLV's original product and is separate from the testnet agent. However, the current checked-out `main` source does **not** contain a working end-to-end implementation of that manual execution path: `/api/swap`, `/api/approve-transaction`, and `/api/order/submit` reject transaction creation/submission with HTTP 501; `/api/transaction/broadcast` is also blocked. The live deployment and this repository revision therefore must not be assumed to be the same build. Verify the deployed commit and reconcile its source before using this checkout to make claims about, or changes to, live mainnet execution.
+
+The quote endpoint is a separate step from execution. A successful quote or simulation is not a wallet broadcast, fill, or confirmed trade. Some assets return no executable quote when liquidity is insufficient.
 
 ### Read-only portfolio view
 
@@ -76,7 +87,7 @@ The following screenshots were captured from the live application on **9 October
 
 ### Autonomous agent (BSC Testnet)
 
-`/agent` is the control surface for one policy-constrained autonomous runtime. The full design, security boundaries and failure handling are in [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md); the audit and current status are in [docs/AUDIT.md](./docs/AUDIT.md).
+`/agent` is the control surface for the separate policy-constrained testnet runtime. It is not an extension of the manual USDT trading path. See [the runtime boundary](./docs/ARCHITECTURE.md), [worker runbook](./docs/agent-worker-deployment.md), and the [dated audit snapshot](./docs/AUDIT.md).
 
 1. **Authorize once.** The owner's Kernel v3.1 smart account installs the `TradingAgentPolicyValidatorV2` hook and writes an on-chain policy (delegated signer, target token, per-trade cap, expiry, entry-price ceiling, slippage and price-impact limits). The owner then signs Kernel's `Enable` typed data once, authorizing the delegated agent validator. This is not a per-trade approval.
 2. **Persist.** The schedules API verifies the policy and the enable signature against on-chain state (including the account's ECDSA owner) and stores a `BSC_AGENT_TRADE` schedule in PostgreSQL.
@@ -102,39 +113,37 @@ The owner can pause or resume a schedule, revoke the agent on-chain, and the gua
 | Route | Purpose |
 |---|---|
 | `/` | Data-led homepage with executable-price comparison, freshness/session context, WOLV AI entry points, and opportunity discovery |
-| `/agent` | Owner-authorized on-chain policy setup/status/revocation, persistent autonomous BSC strategy registration, schedule pause/resume, and agent capability telemetry; the separate local strategy preview remains mock-only |
+| `/agent` | Owner-authorized testnet policy setup/status/revocation, persistent strategy registration, schedule controls, and a wallet-free read-only simulation against live BSC testnet market data |
 | `/gap` | Reference-versus-executable cross-venue monitor with reliability exclusions and market-status context |
 | `/markets` | Searchable BSC spot-eligible tokenized-stock directory |
 | `/stock/:address` | Asset detail, issuer/reference information, chart data when available, executable quote, and trade entry |
 | `/trade` | Spot-eligible asset selection |
-| `/trade/:address` | Quote, simulation, approval, and user-confirmed spot-trade flow |
+| `/trade/:address` | Manual USDT quote and wallet-trade entry; transaction availability is deployment-dependent as described above |
 | `/wallet` | Read-only BSC holdings and portfolio overview |
 
 If an upstream feed is unavailable, malformed, or empty when an unfiltered market list is expected, WOLV shows an explicit unavailable state. It does not substitute sample prices or imply a verified opportunity.
 
-## Trading flow
+## Manual trading flow
 
 ```text
-Select asset
+Select Ondo/bStocks representation on BSC mainnet
    ↓
-Request fresh quote
+Request a fresh USDT quote for the desired amount
    ↓
-Validate spot eligibility, amount, freshness, and quote binding
+Compare quote with reference price, share ratio, and market context
    ↓
-Prepare swap/RFQ transaction
+Validate token eligibility, amount, quote freshness, and quote binding
    ↓
-Simulate where supported
-   ↓
-Refresh calldata immediately before signing
+Prepare and preflight the supported wallet transaction
    ↓
 User reviews and confirms in their wallet
    ↓
-Wallet broadcasts on BSC
+Wallet broadcasts on BSC mainnet
    ↓
-WOLV reads receipt/status and links to on-chain evidence
+WOLV reads status and links to transaction evidence
 ```
 
-A successful simulation is **not** an approval, broadcast, or confirmed transaction. A quote ID is also not automatically an order ID; direct on-chain swaps and off-chain RFQ order workflows have different status semantics.
+A successful quote or simulation is **not** an approval, broadcast, or confirmed transaction. A quote ID is also not automatically an order ID; direct on-chain swaps and off-chain RFQ order workflows have different status semantics. In this repository revision, the execution handlers are blocked as described above.
 
 ## Architecture and safety boundaries
 
@@ -152,15 +161,15 @@ The following are not represented as fully solved:
 
 - The outbound Binance request queue is process-local, not a distributed rate limiter.
 - Static official router/spender allowlisting remains a separate hardening topic and must be verified against current official contract data before public mainnet use.
-- Immediate pre-signing swap-calldata refresh remains a separate hardening item for the normal `SWAP` path.
+- The checked-out source blocks manual transaction creation. If the `SWAP` path is restored, fetching and revalidating calldata immediately before signing is a release requirement; do not rely on stale prepared calldata.
 - WOLV does not independently recover the signer for Binance-supplied RFQ typed data.
 - The BNB Agent SDK and Binance agentic-wallet skill are installed for separate integrations; live Altana/TWAK session providers, ERC-8004 registration, ERC-8183 job lifecycle, and x402 settlement are not enabled. The autonomous BSC agent path is separate from Binance-backed spot trading and uses a delegated Kernel session key, Chainlink USD feeds, and PancakeSwap V2 pool reserves.
 - `BNB_AGENT_KEY` is intentionally unused. Do not configure a server-wide private key; live agent execution needs per-user session authorization, bounded permissions, and a durable worker.
 - The app does not geofence or determine legal eligibility; users and participants must review current official terms and applicable laws.
 
-## Verified BNB Smart Chain mainnet execution evidence
+## Historical BNB Smart Chain mainnet execution evidence
 
-The final developer report records three **actual BNB Smart Chain mainnet transactions** and their limitations. Each BscScan link below points to a mainnet transaction record, not a testnet or simulated result:
+The final developer report records three **historical BNB Smart Chain mainnet transactions** and their limitations. Each BscScan link below points to a mainnet transaction record, not a testnet or simulated result. These records do not establish that the current checked-out source can submit a manual trade or that the current deployment still supports each route:
 
 | Evidence | Transaction | What it demonstrates |
 |---|---|---|
@@ -320,9 +329,13 @@ TEST_POSTGRES_URL="postgresql://wolv_test:local-test-only@127.0.0.1:${PG_PORT}/w
 
 ## Developer documentation
 
-- [Developer Experience Report](./DevReport.MD) — final builder report covering onboarding, authentication, API pitfalls, wallet behavior, tokenized-stock findings, evidence, and platform recommendations.
-- [Trading Architecture](./TRADING_ARCHITECTURE.md) — current request flow, signing boundaries, route behavior, and remaining hardening topics.
-- [WOLV Spot Lens handoff](./WOLV-SPOT-LENS-HANDOFF.md) — project context and continuation notes, when present locally.
+- [Documentation index](./docs/README.md)
+- [Development guide](./docs/DEVELOPMENT.md)
+- [Testing guide](./docs/TESTING.md)
+- [Agent runtime architecture](./docs/ARCHITECTURE.md)
+- [Agent worker deployment](./docs/agent-worker-deployment.md)
+- [Audit snapshot](./docs/AUDIT.md) — historical findings and decisions; not a current branch/status report.
+- [Developer Experience Report](./DevReport.MD) — builder report covering onboarding, authentication, API pitfalls, wallet behavior, tokenized-stock findings, evidence, and platform recommendations.
 
 ## BNB Chain hackathon scope
 

@@ -12,12 +12,12 @@ No undocumented catalogue field was promoted to trusted metadata and no decimal 
 
 The pipeline is:
 
-1. `getRWATokenList` retrieves the RWA catalogue in [lib/binance.ts](../lib/binance.ts).
-2. `isRwaAssetListResponse` checks required identity fields in [lib/rwaAssetResponse.ts](../lib/rwaAssetResponse.ts).
-3. `parseRwaAssetRecords` reconstructs records from known catalogue fields in [lib/spotAssets.ts](../lib/spotAssets.ts).
-4. `resolveBawSpotAsset` finds the uniquely matching record in [services/bawAsset.ts](../services/bawAsset.ts).
-5. `getBawQuote` requires valid decimal metadata before preparing the quote in [services/bawQuote.ts](../services/bawQuote.ts).
-6. Only after these checks does the service build validated quote arguments through [services/bawCli.ts](../services/bawCli.ts).
+1. `getRWATokenList` retrieves the RWA catalogue in [lib/binance.ts](../../lib/binance.ts).
+2. `isRwaAssetListResponse` checks required identity fields in [lib/rwaAssetResponse.ts](../../lib/rwaAssetResponse.ts).
+3. `parseRwaAssetRecords` reconstructs records from known catalogue fields in [lib/spotAssets.ts](../../lib/spotAssets.ts).
+4. `resolveBawSpotAsset` found the uniquely matching record in the historical `services/bawAsset.ts` module.
+5. `getBawQuote` required valid decimal metadata in the historical `services/bawQuote.ts` module.
+6. The historical `services/bawCli.ts` module built the quote arguments.
 
 The response validator accepts catalogue records as generic records and does not specify decimals. The parser drops unrecognized fields, including any hypothetical `decimals` or `decimal` property. The resolver consequently returns no decimals, and quote preparation fails closed before reaching the CLI boundary.
 
@@ -76,17 +76,17 @@ SELL asserts the reverse token pair and the supplied human-readable token quanti
 
 The tests prove only that valid injected metadata can reach the quote-only argument builder. They do not prove that the production resolver can supply such metadata, that the installed BAW CLI accepts the command, or that BAW returns a compatible response.
 
-Missing or invalid metadata and excessive SELL precision are tested to prevent the runner from being called. BAW output quantity units, response slippage semantics, quote validity, and settlement remain unverified as described in the [Phase 3.11 provider evidence report](./PHASE_3_11_PROVIDER_EVIDENCE_REPORT.md).
+Missing or invalid metadata and excessive SELL precision were tested to prevent the runner from being called. BAW output quantity units, response slippage semantics, quote validity, and settlement remain unverified as described in the [Phase 3.11 provider evidence report](./PHASE_3_11_PROVIDER_EVIDENCE_REPORT.md).
 
 ## 8. Files changed
 
 Phase 3.12 work:
 
-- [services/bawQuote.ts](../services/bawQuote.ts) — decimal validation, quote metadata, exact amount-unit parsing, and explicit excess-precision rejection.
-- [scripts/baw-quote.test.mjs](../scripts/baw-quote.test.mjs) — mocked BUY/SELL command-preparation, decimal-boundary, invalid-metadata, identity-mismatch, and exact-precision coverage.
-- [docs/PHASE_3_12_ASSET_METADATA_REPORT.md](./PHASE_3_12_ASSET_METADATA_REPORT.md) — this report.
+- `services/bawQuote.ts` (historical module) — decimal validation, quote metadata, exact amount-unit parsing, and excess-precision rejection.
+- `scripts/baw-quote.test.mjs` (historical test) — mocked BUY/SELL command-preparation and metadata-boundary coverage.
+- [This Phase 3.12 report](./PHASE_3_12_ASSET_METADATA_REPORT.md).
 
-Inspected but not modified: [services/bawAsset.ts](../services/bawAsset.ts), [lib/spotAssets.ts](../lib/spotAssets.ts), [lib/rwaAssetResponse.ts](../lib/rwaAssetResponse.ts), and [services/bawCli.ts](../services/bawCli.ts).
+Inspected but not modified at the time: `services/bawAsset.ts` and `services/bawCli.ts` (historical modules), plus [lib/spotAssets.ts](../../lib/spotAssets.ts) and [lib/rwaAssetResponse.ts](../../lib/rwaAssetResponse.ts).
 
 ## 9. Regression results
 

@@ -1,11 +1,22 @@
-# WolvStock canonical architecture
+# WOLV product and agent architecture
 
-One autonomous runtime, one owner per responsibility. Anything not listed here is either manual browser trading (unchanged) or historical (see `docs/history/`).
+This document describes the autonomous agent runtime, not the entire WOLV product. The two product paths are separate:
+
+| Path | Intended operation | Execution model |
+|---|---|---|
+| Manual tokenized-stock trading | Select an Ondo/bStocks representation on BSC mainnet, request a USDT quote, and authorize a trade in the connected wallet | Binance RWA/Trading APIs and user-confirmed wallet transactions |
+| Autonomous agent | Run an owner-authorized strategy against one configured BSC testnet token | Kernel smart account, native BNB, delegated signer, Chainlink feeds, PancakeSwap V2, PostgreSQL schedule, persistent worker |
+
+The agent does **not** call the manual USDT quote/order path or automate the manual trading UI. It is not a production/mainnet mode of that product. In the current checked-out `main`, the manual execution handlers (`/api/swap`, `/api/approve-transaction`, `/api/order/submit`, and `/api/transaction/broadcast`) are blocked; verify deployment provenance before assuming the live site and this source revision match.
+
+The `/agent` page's wallet-free simulator is a third, read-only experience within the agent surface: it runs production decision logic against live BSC testnet Chainlink/PancakeSwap data, but it does not sign, submit, or execute a trade. It is not connected to the manual stock quote flow.
+
+The Phase 4.0 proposal/control-plane APIs and services also remain in the repository as a separate human-in-the-loop system. They are not the persistent BSC trading worker described below; see the dated [audit snapshot](./AUDIT.md#6-open-decisions). Older implementation reports are in `docs/history/`.
 
 ```mermaid
 flowchart LR
     subgraph Browser["Frontend · Next.js 16 / React 19 (/agent)"]
-        UI[AgentPolicyPanel + AgentSetupForm]
+        UI[AgentPolicyPanel + AgentSetupForm + AgentSimulator]
     end
     subgraph Owner["Owner wallet (EOA)"]
         OW[ECDSA owner key]
@@ -14,6 +25,7 @@ flowchart LR
         SCH["/api/agent/schedules"]
         SES["/api/agent/session(+challenge)"]
         CTL["/api/agent/control (global stop)"]
+        SIM["/api/agent/simulate (read-only)"]
     end
     DB[(PostgreSQL / Supabase<br/>schedules · claims · evidence · alerts · heartbeats)]
     subgraph Worker["Persistent worker (container)"]
@@ -33,6 +45,8 @@ flowchart LR
     UI -- "1 installModule(hook) + setAccountPolicy (owner UserOps)" --> K
     OW -. signs once: policy UserOps, Kernel Enable typed data, session challenge .-> UI
     UI -- "2 strategy + enable signature" --> SCH
+    UI -- hypothetical policy --> SIM
+    SIM -- live testnet market data; no signing/submission --> CL & R
     SCH -- verify policy hash, owner, enable sig --> K
     SCH --> DB
     W -- "FOR UPDATE SKIP LOCKED claim" --> DB

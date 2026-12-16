@@ -15,8 +15,8 @@ An opt-in `BSC_RPC_ARCHIVE_URL` and an explicitly confirmed diagnostic runner no
 
 ## Previous audit and probe evidence
 
-Sources: [Phase 3.14 audit](./audits/bsc-metadata-audit-2026-11-01T08-14-16.554Z.json) and [Phase 3.15 recorded-block probe](./audits/bsc-metadata-probe-2026-11-01T08-50-42.358Z.json).
-The Phase 3.16 primary-only result is preserved in [the archive-state probe artifact](./audits/bsc-archive-probe-2026-11-01T09-19-42.969Z.json).
+Sources: [Phase 3.14 audit](../audits/bsc-metadata-audit-2026-11-01T08-14-16.554Z.json) and [Phase 3.15 recorded-block probe](../audits/bsc-metadata-probe-2026-11-01T08-50-42.358Z.json).
+The Phase 3.16 primary-only result is preserved in [the archive-state probe artifact](../audits/bsc-archive-probe-2026-11-01T09-19-42.969Z.json).
 
 The original audit reported 480 eligible assets: 100 code/decimal successes followed by 380 `BYTECODE_READ_FAILED` entries, and a failed USDT code read. Every entry used block `131014770`, hash `0x993c869807f1090f1642ef6f9a607770eb051406fcd6d9ab03cc310a676fd36e`. The old JSON contains no request transcript, so it cannot explain the contiguous failure tail on its own.
 

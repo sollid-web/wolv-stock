@@ -15,7 +15,7 @@ The audit implementation now preserves RPC failures as unverified, identifies su
 
 ## 2. Previous audit statistics and failure distribution
 
-Source: [previous audit JSON](./audits/bsc-metadata-audit-2026-11-01T08-14-16.554Z.json).
+Source: [previous audit JSON](../audits/bsc-metadata-audit-2026-11-01T08-14-16.554Z.json).
 Recorded audit timestamp: `2026-11-01T08:14:16.554Z`.
 
 | Measure | Recorded evidence |
@@ -148,4 +148,4 @@ The evidence does not establish a provider failure mechanism, and no new live re
 
 ## Addendum — recorded-block probe result
 
-The later [recorded-block probe artifact](./audits/bsc-metadata-probe-2026-11-01T08-50-42.358Z.json) records chain ID 56 and a matching hash for block `131014770`, followed by `eth_getCode` failures for USDT, the previously successful token, and the previously failed token. All three are classified `RPC_HISTORICAL_STATE_UNAVAILABLE` with provider error code `-32000`; no decimal calls were made. This establishes that this endpoint returned the header but failed these three historical code reads at that time. The artifact does not preserve the provider message or establish current-state availability, so the exact cause remains unresolved.
+The later [recorded-block probe artifact](../audits/bsc-metadata-probe-2026-11-01T08-50-42.358Z.json) records chain ID 56 and a matching hash for block `131014770`, followed by `eth_getCode` failures for USDT, the previously successful token, and the previously failed token. All three are classified `RPC_HISTORICAL_STATE_UNAVAILABLE` with provider error code `-32000`; no decimal calls were made. This establishes that this endpoint returned the header but failed these three historical code reads at that time. The artifact does not preserve the provider message or establish current-state availability, so the exact cause remains unresolved.

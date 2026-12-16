@@ -1,5 +1,7 @@
 # WolvStock consolidation audit — 2026-11-17
 
+> **Historical snapshot:** branch comparisons, commit hashes, test results, and operational conclusions below describe the repository as reviewed on 2026-11-17. This is not a current `main` or production-status report. The live manual trading product and the separate testnet agent are described in the current [architecture boundary](./ARCHITECTURE.md).
+
 Branch: `autonomy/onchain-agent-runtime`. Canonical design: [ARCHITECTURE.md](./ARCHITECTURE.md). Testnet procedure: [agent-worker-deployment.md](./agent-worker-deployment.md).
 
 ## 1. Branch comparison

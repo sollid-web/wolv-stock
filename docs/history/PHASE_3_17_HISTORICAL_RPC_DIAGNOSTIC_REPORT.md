@@ -10,7 +10,7 @@ The Phase 3.16 probe used the same bigint-based `getBytecode` path for its curre
 
 ## Previous evidence
 
-The Phase 3.16 artifact is [the saved archive probe](./audits/bsc-archive-probe-2026-11-01T09-19-42.969Z.json). It records:
+The Phase 3.16 artifact is [the saved archive probe](../audits/bsc-archive-probe-2026-11-01T09-19-42.969Z.json). It records:
 
 - Chain ID `56`.
 - Original block `131014770` and hash `0x993c869807f1090f1642ef6f9a607770eb051406fcd6d9ab03cc310a676fd36e`.

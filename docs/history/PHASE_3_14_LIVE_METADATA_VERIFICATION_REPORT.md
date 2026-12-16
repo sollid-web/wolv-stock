@@ -38,7 +38,7 @@ No request was made. Accordingly:
 | Sanitized catalogue SHA-256 | Not available |
 | Duplicate eligible addresses | Not checked |
 
-The audit result/status artifact is [phase-3-14-live-metadata-verification.json](./audits/phase-3-14-live-metadata-verification.json). It intentionally contains no fabricated per-asset rows.
+The audit result/status artifact is [phase-3-14-live-metadata-verification.json](../audits/phase-3-14-live-metadata-verification.json). It intentionally contains no fabricated per-asset rows.
 
 ## 4. Audit procedure and exact planned requests
 
