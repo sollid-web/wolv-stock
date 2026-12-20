@@ -262,8 +262,23 @@ export async function handleBrowserTradeQuoteRequest(
                 body: { error: `Minimum order amount is ${MINIMUM_ORDER_USDT} USDT (approximately $${MINIMUM_ORDER_USDT}).` },
             }
         }
-        return { status: 502, body: { error: "Quote service is temporarily unavailable" } }
+        // Say why the upstream quote failed instead of a blanket message, so a broken
+        // route can be diagnosed from the trade screen and the server log.
+        const upstream = describeUpstreamError(error)
+        return {
+            status: 502,
+            body: upstream
+                ? { error: `Binance quote failed: ${upstream}`, code: "UPSTREAM_ERROR" }
+                : { error: "Quote service is temporarily unavailable", code: "UNKNOWN" },
+        }
     }
+}
+
+function describeUpstreamError(error: unknown): string | null {
+    if (!(error instanceof Error)) return null
+    if (error.name === "TimeoutError" || error.name === "AbortError") return "the request timed out"
+    if (/^API error \d+: /.test(error.message)) return error.message.slice(0, 300)
+    return null
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

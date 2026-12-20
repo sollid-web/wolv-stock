@@ -15,7 +15,7 @@ export async function GET(request: Request) {
         isSpotToken: isSpotRwaTokenAddress,
         store: getDefaultBrowserTradeIntentStore,
     });
-    if (result.status >= 500) console.error("Browser trade quote unavailable:", result.body.code ?? result.body.error);
+    if (result.status >= 500) console.error("Browser trade quote unavailable:", result.body.code, result.body.error);
     return NextResponse.json(result.body, {
       status: result.status,
       headers: { "Cache-Control": "no-store" },
