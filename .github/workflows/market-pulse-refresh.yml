@@ -1,0 +1,59 @@
+name: Market data refresh and worker check
+
+# Keeps wolv.space market data fresh even when the Railway agent worker is down.
+# Until now the worker was the only thing refreshing the market snapshot every
+# 5 minutes; when it stopped, the site fell back to the once-a-day Vercel cron,
+# so every quote went stale and every Trade button turned off.
+#
+# Setup: add a repository secret named CRON_SECRET with the same value as the
+# CRON_SECRET environment variable on the Vercel project. Without it the
+# refresh step is skipped.
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: market-pulse-refresh
+  cancel-in-progress: true
+
+env:
+  SITE: https://www.wolv.space
+
+jobs:
+  refresh:
+    name: Refresh market snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Call the market pulse endpoint
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            echo "::warning::CRON_SECRET repository secret is not set; skipping refresh."
+            exit 0
+          fi
+          status=$(curl -sS -o /tmp/pulse.json -w '%{http_code}' --max-time 90 \
+            -H "Authorization: Bearer $CRON_SECRET" "$SITE/api/updateMarketPulse")
+          echo "HTTP $status"
+          head -c 500 /tmp/pulse.json; echo
+          [ "$status" -ge 200 ] && [ "$status" -lt 300 ]
+
+  worker-health:
+    name: Agent worker heartbeat
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check the worker heartbeat
+        run: |
+          status=$(curl -sS -o /tmp/health.json -w '%{http_code}' --max-time 30 "$SITE/api/agent/health")
+          echo "HTTP $status"; cat /tmp/health.json; echo
+          if [ "$status" != "200" ]; then
+            echo "::error::Agent worker heartbeat is stale. Check the agent-worker service on Railway."
+            exit 1
+          fi
