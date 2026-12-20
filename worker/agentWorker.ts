@@ -1,5 +1,6 @@
 import { startMarketPulseRefresher } from "../lib/marketPulseRefresher.ts"
 import { createAlertNotifier } from "../lib/alertNotifier.ts"
+import { createHeartbeatWatchdog, HEARTBEAT_TIMEOUT_MS, withTimeout } from "./heartbeatWatchdog.ts"
 import { pathToFileURL } from "node:url"
 import { createHash, randomUUID } from "node:crypto"
 import { resolve } from "node:path"
@@ -447,12 +448,21 @@ async function mainPersistent() {
     let shuttingDown = false
     let activePoll: Promise<void> | undefined
     let activeHeartbeat: Promise<void> | undefined
+    const watchdog = createHeartbeatWatchdog()
     const pulseHeartbeat = async () => {
         if (shuttingDown || activeHeartbeat) return
-        activeHeartbeat = runtime.heartbeat().then(() => undefined).catch(error => {
+        activeHeartbeat = withTimeout(runtime.heartbeat(), HEARTBEAT_TIMEOUT_MS).then(() => {
+            watchdog.recordSuccess()
+        }).catch(error => {
             console.error("Autonomous worker heartbeat failed:", error instanceof Error ? error.message : String(error))
         }).finally(() => { activeHeartbeat = undefined })
         await activeHeartbeat
+        if (!shuttingDown && watchdog.isStalled()) {
+            // Exit non-zero so the host's restart-on-failure policy starts a fresh process
+            // with a fresh database connection. Durable claims make the restart safe.
+            console.error(`No successful heartbeat for ${Math.round(watchdog.msSinceSuccess() / 1000)}s; exiting so the host restarts the worker.`)
+            process.exit(1)
+        }
     }
     const pollSchedules = async () => {
         if (shuttingDown || activePoll) return
