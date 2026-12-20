@@ -21,7 +21,7 @@ import {
   BrowserTradeIntentStoreError,
   hashQuoteBinding,
 } from "../services/browserTradeIntentStore.ts";
-import { rejectUnsupportedBrowserExecution } from "../services/browserTradeExecutionBoundary.ts";
+import { rejectUnsupportedBrowserExecution, verifyBrowserExecutionIntent } from "../services/browserTradeExecutionBoundary.ts";
 
 const SECRET = "browser-trade-hardening-test-secret-at-least-32-characters";
 const ORIGINAL_SECRET = process.env.BINANCE_SECRET_KEY;
@@ -263,7 +263,7 @@ test("malformed quote output and missing reference data fail closed", async (t) 
     ["missing quote id", { quoteId: undefined }, undefined],
     ["malformed quote id", { quoteId: "quote_123" }, undefined],
     ["wrong chain", { binanceChainId: "97" }, undefined],
-    ["wrong execution mode", { executionMode: "SWAP" }, undefined],
+    ["unknown execution mode", { executionMode: "LIMIT" }, undefined],
     ["wrong source token", { fromToken: { tokenContractAddress: TOKEN, tokenUnitPrice: "1", decimal: "18" } }, undefined],
     ["wrong destination token", { toToken: { tokenContractAddress: BSC_USDT_ADDRESS, decimal: "18" } }, undefined],
     ["missing output decimals", { toToken: { tokenContractAddress: TOKEN } }, undefined],
@@ -507,5 +507,94 @@ test("receipt verification requires successful status and expected token transfe
   });
   await t.test("below minimum", () => {
     assert.equal(verifySwapReceiptOutput({ ...base, minimumOutputAmount: "101" }).state, "OUTPUT_MISMATCH");
+  });
+});
+
+const ROUTER = "0x00000000000000000000000000000000000000aa";
+
+function intentInput(quote, store, overrides = {}) {
+  return {
+    executionId: quote.executionIntentId,
+    quoteId: quote.quoteId,
+    quoteBinding: quote.quoteBinding,
+    wallet: WALLET,
+    toToken: TOKEN,
+    amount: AMOUNT,
+    consume: false,
+    now: NOW,
+    store,
+    ...overrides,
+  };
+}
+
+test("RFQ quotes stay quote-only and cannot be executed", async () => {
+  const store = new MemoryTradeStore();
+  const { quote } = await createQuote(store);
+  assert.equal(quote.executionMode, "RFQ");
+  assert.equal(quote.executionEligibility, "NOT_AVAILABLE");
+  const result = await verifyBrowserExecutionIntent(intentInput(quote, store, { consume: true }));
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "ROUTE_NOT_SUPPORTED");
+  assert.equal((await store.get(EXECUTION_ID)).state, "CREATED");
+});
+
+test("SWAP quote without a named router is not executable", async () => {
+  const store = new MemoryTradeStore();
+  const { quote } = await createQuote(store, {
+    getQuote: async () => quoteResponse({ executionMode: "SWAP" }),
+  });
+  assert.equal(quote.executionEligibility, "NOT_AVAILABLE");
+  const result = await verifyBrowserExecutionIntent(intentInput(quote, store));
+  assert.equal(result.code, "ROUTE_NOT_SUPPORTED");
+});
+
+test("SWAP quote with a router signs the route and allows one swap", async () => {
+  const store = new MemoryTradeStore();
+  const { quote } = await createQuote(store, {
+    getQuote: async () => quoteResponse({ executionMode: "SWAP", approveTarget: ROUTER }),
+  });
+  assert.equal(quote.executionEligibility, "AVAILABLE");
+
+  const approval = await verifyBrowserExecutionIntent(intentInput(quote, store));
+  assert.equal(approval.ok, true);
+  assert.equal(approval.route.approveTarget, ROUTER);
+  assert.equal((await store.get(EXECUTION_ID)).state, "CREATED", "approval check leaves the intent open");
+
+  const swap = await verifyBrowserExecutionIntent(intentInput(quote, store, { consume: true }));
+  assert.equal(swap.ok, true);
+  assert.equal((await store.get(EXECUTION_ID)).state, "PREPARED");
+
+  const reuse = await verifyBrowserExecutionIntent(intentInput(quote, store, { consume: true }));
+  assert.equal(reuse.ok, false);
+  assert.equal(reuse.code, "CONSUMED");
+});
+
+test("swap verification refuses tampered, expired or mismatched requests", async (t) => {
+  const make = async () => {
+    const store = new MemoryTradeStore();
+    const { quote } = await createQuote(store, {
+      getQuote: async () => quoteResponse({ executionMode: "SWAP", approveTarget: ROUTER }),
+    });
+    return { store, quote };
+  };
+  await t.test("other wallet", async () => {
+    const { store, quote } = await make();
+    const r = await verifyBrowserExecutionIntent(intentInput(quote, store, { wallet: TOKEN, consume: true }));
+    assert.equal(r.code, "INTENT_MISMATCH");
+  });
+  await t.test("other amount", async () => {
+    const { store, quote } = await make();
+    const r = await verifyBrowserExecutionIntent(intentInput(quote, store, { amount: "20000000000000000000", consume: true }));
+    assert.equal(r.code, "INTENT_MISMATCH");
+  });
+  await t.test("tampered binding", async () => {
+    const { store, quote } = await make();
+    const r = await verifyBrowserExecutionIntent(intentInput(quote, store, { quoteBinding: `${quote.quoteBinding}x`, consume: true }));
+    assert.equal(r.ok, false);
+  });
+  await t.test("expired quote", async () => {
+    const { store, quote } = await make();
+    const r = await verifyBrowserExecutionIntent(intentInput(quote, store, { now: NOW + 30_000, consume: true }));
+    assert.equal(r.code, "EXPIRED");
   });
 });

@@ -2,7 +2,9 @@ import { NextResponse } from "next/server";
 import { BSC_USDT_ADDRESS, EVM_ADDRESS_PATTERN, isPositiveUint256, isSafeOrderId, normalizeUint256 } from "@/lib/apiValidation";
 import { isSpotRwaTokenAddress } from "@/lib/spotAssets";
 import { BrowserTradeIntentStoreError, getDefaultBrowserTradeIntentStore } from "@/services/browserTradeIntentStore";
-import { rejectUnsupportedBrowserExecution } from "@/services/browserTradeExecutionBoundary";
+import { verifyBrowserExecutionIntent } from "@/services/browserTradeExecutionBoundary";
+import { getApproveTransaction } from "@/lib/binance";
+import { validateApprovalTransaction } from "@/lib/binanceExecutionValidation";
 
 export const dynamic = "force-dynamic";
 
@@ -33,29 +35,54 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: "Approvals are limited to supported spot tokenized assets" }, { status: 400 });
     }
 
-    const result = await rejectUnsupportedBrowserExecution({
+    const amount = normalizeUint256(approveAmount)!;
+    const verified = await verifyBrowserExecutionIntent({
       executionId,
       quoteId,
       quoteBinding,
       wallet,
       toToken,
-      amount: normalizeUint256(approveAmount)!,
-      operation: "APPROVAL",
+      amount,
+      consume: false,
       store: getDefaultBrowserTradeIntentStore(),
     });
-    if (!result.ok) {
-      return NextResponse.json({ error: result.reason, code: result.code }, { status: result.status });
+    if (!verified.ok) {
+      return NextResponse.json({ error: verified.reason, code: verified.code }, { status: verified.status });
     }
-    return NextResponse.json({
-      error: "Approval transaction retrieval is disabled because the Binance approval spender and transaction formats are not independently verified.",
-      code: result.code,
-    }, { status: 501 });
+
+    const result = await getApproveTransaction(BSC_USDT_ADDRESS, amount, wallet);
+    const resultData = (result as { data?: unknown }).data;
+    const approval = Array.isArray(resultData) ? resultData[0] : resultData;
+    const spender = approval && typeof approval === "object" && "dexContractAddress" in approval
+      ? (approval as { dexContractAddress?: unknown }).dexContractAddress
+      : undefined;
+    const calldata = approval && typeof approval === "object" && "data" in approval
+      ? (approval as { data?: unknown }).data
+      : undefined;
+    if (typeof spender !== "string" || typeof calldata !== "string") {
+      return NextResponse.json({ error: "Binance did not return a valid USDT approval transaction" }, { status: 502 });
+    }
+    // The spender must be the router named in the signed quote, and the approval must be
+    // for exactly the quoted USDT amount (never an unlimited allowance).
+    const validation = validateApprovalTransaction({
+      tokenAddress: BSC_USDT_ADDRESS,
+      calldata,
+      spender,
+      quoteBoundSpender: verified.route.approveTarget!,
+      trustedSpenders: [verified.route.approveTarget!],
+      expectedAmount: amount,
+      currentAllowance: "0",
+    });
+    if (!validation.ok) {
+      return NextResponse.json({ error: validation.reason, code: "APPROVAL_REJECTED" }, { status: 409 });
+    }
+    return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
   } catch (error: unknown) {
     if (error instanceof BrowserTradeIntentStoreError) {
       console.error("Browser trade intent store failed:", error);
       return NextResponse.json({ error: "Durable trade-intent storage is unavailable." }, { status: 503 });
     }
     console.error("Error in approve-transaction API:", error);
-    return NextResponse.json({ error: "Approval transaction retrieval is disabled." }, { status: 503 });
+    return NextResponse.json({ error: "Approval service is temporarily unavailable" }, { status: 502 });
   }
 }

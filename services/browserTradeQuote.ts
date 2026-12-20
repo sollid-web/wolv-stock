@@ -105,7 +105,7 @@ export async function createBrowserTradeQuote(
     const outputAmount = toTokenAmount ? normalizeUint256(toTokenAmount) : null
     if (
         quote.binanceChainId !== "56" ||
-        quote.executionMode !== "RFQ" ||
+        (quote.executionMode !== "RFQ" && quote.executionMode !== "SWAP") ||
         !matchesTokenAddress(providerFromToken?.tokenContractAddress, BSC_USDT_ADDRESS) ||
         !matchesTokenAddress(providerToToken?.tokenContractAddress, input.toToken) ||
         typeof providerFromToken?.decimal !== "string" ||
@@ -156,6 +156,14 @@ export async function createBrowserTradeQuote(
         )
     }
 
+    const executionMode = quote.executionMode as "SWAP" | "RFQ"
+    const approveTarget = typeof quote.approveTarget === "string" && EVM_ADDRESS_PATTERN.test(quote.approveTarget)
+        ? quote.approveTarget
+        : undefined
+    // Browser-wallet execution is supported for SWAP routes whose router Binance names
+    // in the quote. RFQ signing stays disabled until its typed-data format is verified.
+    const executionEligibility = executionMode === "SWAP" && approveTarget ? "AVAILABLE" : "NOT_AVAILABLE"
+
     const quoteFetchedAt = now()
     const expiresAt = quoteFetchedAt + TRADE_QUOTE_TTL_MS
     const fromToken = BSC_USDT_ADDRESS
@@ -169,6 +177,7 @@ export async function createBrowserTradeQuote(
         toToken: input.toToken,
         amount,
         slippageBps: SLIPPAGE_BPS,
+        route: approveTarget ? { executionMode, approveTarget } : { executionMode },
     }
     const quoteBinding = createBrowserTradeBinding(bindingInput, quoteFetchedAt)
     const minimumOutputAmount = (BigInt(outputAmount) * BigInt(10_000 - SLIPPAGE_BPS) / BigInt(10_000)).toString()
@@ -213,7 +222,8 @@ export async function createBrowserTradeQuote(
         ...quote,
         quoteId: rawQuoteId,
         status: "QUOTED",
-        executionEligibility: "NOT_AVAILABLE",
+        executionMode,
+        executionEligibility,
         quoteFetchedAt,
         executionIntentId: executionId,
         quoteBinding,

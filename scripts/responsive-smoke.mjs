@@ -437,8 +437,8 @@ async function runTradeRefusalChecks() {
   );
   console.log("PASS trade UI · quote loading state");
   await waitForCondition(
-    `document.body.innerText.includes("Quote only — no transaction submitted.")`,
-    "unsupported execution refusal",
+    `document.body.innerText.includes("Quote only. Binance priced this order through an RFQ market maker")`,
+    "RFQ quote stays quote-only",
   );
   const freshQuote = await evaluate(`(() => ({
     text: document.body.innerText,
@@ -453,7 +453,7 @@ async function runTradeRefusalChecks() {
   assert.doesNotMatch(freshQuote.text, /Sign & Execute Trade|Approve USDT|Sign Typed Data/);
   assert.equal(freshQuote.dialogs, 0, "A transaction dialog appeared while execution is unsupported");
   assert.ok(freshQuote.scrollWidth <= freshQuote.clientWidth + 1, "The quote/refusal UI overflows horizontally");
-  console.log("PASS trade UI connected wallet · accurate 6-decimal quote shown · execution unavailable");
+  console.log("PASS trade UI connected wallet · accurate 6-decimal quote shown · RFQ execution unavailable");
 
   await evaluate(`(() => { window.__WOLV_QUOTE_MODE = "expired"; })()`);
   await clickButton("Get Quote");

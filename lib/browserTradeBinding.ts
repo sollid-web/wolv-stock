@@ -12,6 +12,13 @@ export type BrowserTradeBindingInput = {
     toToken: string
     amount: string
     slippageBps: number
+    /** Execution route from the quote, signed so later steps can trust it. */
+    route?: BrowserTradeRoute
+}
+
+export type BrowserTradeRoute = {
+    executionMode: "SWAP" | "RFQ"
+    approveTarget?: string
 }
 
 type BrowserTradeBindingPayload = BrowserTradeBindingInput & {
@@ -48,7 +55,7 @@ export function verifyBrowserTradeBinding(
     binding: string,
     expected: BrowserTradeBindingInput,
     now = Date.now(),
-): { ok: true; issuedAt: number; expiresAt: number } | { ok: false; reason: string } {
+): { ok: true; issuedAt: number; expiresAt: number; route: BrowserTradeRoute | null } | { ok: false; reason: string } {
     try {
         validateInput(expected)
         if (!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(binding)) {
@@ -83,13 +90,22 @@ export function verifyBrowserTradeBinding(
             now < issuedAt ||
             now >= expiresAt
         ) return { ok: false, reason: "Trade binding expired" }
-        return { ok: true, issuedAt, expiresAt }
+        return { ok: true, issuedAt, expiresAt, route: parseRoute(payload.route) }
     } catch {
         return { ok: false, reason: "Invalid trade binding" }
     }
 }
 
+function parseRoute(value: unknown): BrowserTradeRoute | null {
+    if (typeof value !== "object" || value === null) return null
+    const route = value as Partial<BrowserTradeRoute>
+    if (route.executionMode !== "SWAP" && route.executionMode !== "RFQ") return null
+    if (route.approveTarget !== undefined && !(typeof route.approveTarget === "string" && EVM_ADDRESS_PATTERN.test(route.approveTarget))) return null
+    return route.approveTarget ? { executionMode: route.executionMode, approveTarget: route.approveTarget } : { executionMode: route.executionMode }
+}
+
 function validateInput(input: BrowserTradeBindingInput): void {
+    if (input.route !== undefined && parseRoute(input.route) === null) throw new Error("Invalid browser trade route")
     if (
         !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.executionId) ||
         !/^[a-zA-Z0-9_-]{1,128}$/.test(input.quoteId) ||

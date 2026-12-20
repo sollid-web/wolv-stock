@@ -285,15 +285,55 @@ function TradeSession({ token, wallet }: { token: TokenInfo; wallet: WalletHookV
       const quoteFetchedAt = typeof quoteResult?.quoteFetchedAt === "number" ? quoteResult.quoteFetchedAt : 0;
       const nextQuoteData = { ...quoteResult, quoteId: rawQuoteId, quoteFetchedAt } as QuoteData;
       setQuoteData(nextQuoteData);
-      setQuoteNow(Date.now());
+      setQuoteNow(() => Date.now());
       quoteIdRef.current = rawQuoteId;
-      setQuoteOnlyNotice("Quote only — no transaction submitted. Browser-wallet execution remains disabled until Binance SWAP and RFQ formats can be independently validated.");
+
+      await prepareSwap(quoteResult, amountInWei, nextQuoteData);
     } catch (error: unknown) {
       setQuoteError(errorMessage(error, "Failed to fetch quote"));
       console.error("Trade error:", error);
     } finally {
       setIsLoading(false);
     }
+  };
+
+  // After a fresh quote: confirm the route can run from the wallet, check the USDT
+  // approval, then build and simulate the swap transaction for this exact quote.
+  const prepareSwap = async (quoteResult: QuoteData & { executionEligibility?: string }, amountInWei: string, nextQuoteData: QuoteData) => {
+    const rawQuoteId = nextQuoteData.quoteId;
+    const executionMode = quoteResult?.executionMode;
+    if (executionMode !== "SWAP" || quoteResult?.executionEligibility !== "AVAILABLE") {
+      setQuoteOnlyNotice(executionMode === "RFQ"
+        ? "Quote only. Binance priced this order through an RFQ market maker, which WOLV can't execute from your wallet yet. Try a different amount or asset."
+        : "Quote only. Binance didn't name a swap router for this quote, so WOLV won't build a transaction for it.");
+      return;
+    }
+    if (await checkApproval(amountInWei, undefined, nextQuoteData)) return;
+
+    // Build the swap transaction for this exact quote and wallet.
+    const swapParams = new URLSearchParams({
+      toToken: token.address,
+      amount: amountInWei,
+      userWalletAddress: address ?? "",
+      quoteId: rawQuoteId,
+      quoteBinding: quoteResult.quoteBinding,
+      executionIntentId: quoteResult.executionIntentId,
+    });
+    const swapResponse = await fetch(`/api/swap?${swapParams}`);
+    const rawSwapObject = await swapResponse.json();
+    const swapResult = rawSwapObject?.data ?? rawSwapObject;
+    if (!swapResponse.ok || rawSwapObject?.error) {
+      throw new Error(rawSwapObject?.error || "Swap service is temporarily unavailable");
+    }
+    if (swapResult?.executionMode !== "SWAP") {
+      throw new Error("Quote and swap returned different execution modes");
+    }
+    const transaction = swapResult.tx;
+    if (!address || !transaction?.from || !transaction.to || !transaction.data || transaction.from.toLowerCase() !== address.toLowerCase()) {
+      throw new Error("Swap response is missing valid transaction details for this wallet");
+    }
+    setSwapData(swapResult);
+    setSwapSimulation(await simulateTransaction(address, transaction.to, transaction.data, transaction.value ?? "0"));
   };
 
   // Handle USDT amount change
@@ -343,8 +383,6 @@ function TradeSession({ token, wallet }: { token: TokenInfo; wallet: WalletHookV
   };
 
   // Check if approval is needed and get approval transaction data.
-  // Dormant while browser-wallet execution is disabled (quote-only mode); kept for re-enablement.
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const checkApproval = async (amount?: string, vendor?: string, quote?: QuoteData): Promise<boolean> => {
     if (!isConnected || !provider || !token.address || !usdtAmount) {
       setApprovalError("Connect a wallet and enter a USDT amount before checking approval");
@@ -924,13 +962,13 @@ function TradeSession({ token, wallet }: { token: TokenInfo; wallet: WalletHookV
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "0.4rem", margin: "1rem 0 1.25rem" }} aria-label="Safe trade steps">
         {([
           ["01", "Quote", Boolean(quoteData)],
-          ["02", "Validate", Boolean(quoteData)],
-          ["03", "Execute", false],
+          ["02", "Simulate", Boolean(swapSimulation || approvalSimulation)],
+          ["03", "Confirm", Boolean(transactionStatus?.status === "confirmed")],
         ] as const).map(([number, label, complete]) => (
           <div key={label as string} style={{ position: "relative", overflow: "hidden", borderRadius: "0.7rem", border: `1px solid ${complete ? "rgba(52,211,153,.4)" : "rgba(255,255,255,.08)"}`, background: complete ? "rgba(16,185,129,.1)" : "rgba(255,255,255,.035)", padding: "0.6rem" }}>
             <div className={complete ? "wolv-pulse" : ""} style={{ display: "inline-grid", placeItems: "center", width: "1.35rem", height: "1.35rem", borderRadius: "999px", background: complete ? "#34d399" : "rgba(217,168,10,.16)", color: complete ? "#06130e" : "#d9a80a", fontSize: "0.6rem", fontWeight: 900 }}>{complete ? "✓" : number}</div>
             <div style={{ marginTop: "0.4rem", fontSize: "0.7rem", fontWeight: 800, color: complete ? "#a7f3d0" : "#cbd5e1" }}>{label}</div>
-            <div style={{ marginTop: "0.15rem", fontSize: "0.6rem", color: "#64748b" }}>{label === "Quote" ? "Fresh price" : label === "Validate" ? "WOLV checks" : "Unavailable"}</div>
+            <div style={{ marginTop: "0.15rem", fontSize: "0.6rem", color: "#64748b" }}>{label === "Quote" ? "Fresh price" : label === "Simulate" ? "No funds sent" : "Your approval"}</div>
           </div>
         ))}
       </div>
