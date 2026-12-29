@@ -33,6 +33,7 @@ export type AgentExecutorErrorCode =
     | "INTENT_NONCE_UNAVAILABLE"
     | "VALIDATOR_PREFLIGHT_FAILED"
     | "BUNDLER_MEMPOOL_REJECTED"
+    | "USEROP_SUBMISSION_UNCERTAIN"
     | "ONCHAIN_EXECUTION_REVERTED"
     | "USEROP_RECEIPT_TIMEOUT"
     | "SWAP_OUTCOME_UNVERIFIED"
@@ -577,6 +578,13 @@ export class AgentExecutor {
                     }]
                 })
             } catch (error) {
+                if (mayHaveBeenAccepted(error)) {
+                    throw new AgentExecutorError(
+                        "USEROP_SUBMISSION_UNCERTAIN",
+                        `The bundler may have accepted this trade but did not confirm it (${errorMessage(error)}). Check the smart account's recent transactions before re-enabling the schedule.`,
+                        error
+                    )
+                }
                 throw new AgentExecutorError(
                     "BUNDLER_MEMPOOL_REJECTED",
                     `Bundler rejected UserOperation during submission: ${errorMessage(error)}`,
@@ -887,7 +895,7 @@ export function createWorkerFailureReporter(
     worker: {
         reportExecutionFailure: (
             strategyId: string,
-            reasonCode: "BUNDLER_MEMPOOL_REJECTED" | "ONCHAIN_EXECUTION_REVERTED" | "USEROP_RECEIPT_TIMEOUT" | "RPC_FAILURE",
+            reasonCode: "BUNDLER_MEMPOOL_REJECTED" | "USEROP_SUBMISSION_UNCERTAIN" | "ONCHAIN_EXECUTION_REVERTED" | "USEROP_RECEIPT_TIMEOUT" | "RPC_FAILURE",
             detail: string
         ) => void
     }
@@ -899,6 +907,7 @@ export function createWorkerFailureReporter(
     ) => {
         if (
             code === "BUNDLER_MEMPOOL_REJECTED"
+            || code === "USEROP_SUBMISSION_UNCERTAIN"
             || code === "ONCHAIN_EXECUTION_REVERTED"
             || code === "USEROP_RECEIPT_TIMEOUT"
             || code === "RPC_FAILURE"
@@ -917,6 +926,25 @@ class AgentExecutionOutcomeError extends AgentExecutorError {
     constructor(message: string) {
         super("SWAP_OUTCOME_UNVERIFIED", message)
     }
+}
+
+const TRANSPORT_ERRORS = new Set(["TimeoutError", "HttpRequestError", "WebSocketRequestError", "SocketClosedError"])
+
+/**
+ * True when a failed sendUserOperation could still execute: the submission request got no usable
+ * reply, or the operation is already known (a fallback bundler can answer this, or AA25, after the
+ * primary accepted it). Failures while preparing the operation happen before anything is sent.
+ */
+function mayHaveBeenAccepted(error: unknown): boolean {
+    for (let current = error; current instanceof Error; current = current.cause) {
+        if (/\bAA25\b|already known|already in mempool/i.test(current.message)) return true
+        if (!TRANSPORT_ERRORS.has(current.name)) continue
+        const method = /"method":\s*"([^"]+)"/.exec(current.message)?.[1]
+        if (method !== undefined && method !== "eth_sendUserOperation") return false
+        const status = "status" in current && typeof current.status === "number" ? current.status : undefined
+        return status === undefined || status < 400 || status === 408 || status >= 500
+    }
+    return false
 }
 
 function errorMessage(error: unknown) {

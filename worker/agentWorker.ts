@@ -12,13 +12,15 @@ import { createOwnerValidatorFromAddress } from "../lib/agentPermission.ts"
 import {
     AgentExecutor,
     createWorkerFailureReporter,
-    resolveAgentExecutionNetwork
+    resolveAgentExecutionNetwork,
+    type AgentExecutorDependencies
 } from "../services/agentExecutor.ts"
 import {
     AgentWorker,
     createViemValidatorReader,
     MAX_TRADE_BNB,
     type AgentStrategy,
+    type AgentWorkerDependencies,
     type AgentCycleTelemetry
 } from "../services/agentWorker.ts"
 import { closeIntentNonceTracker } from "../services/agentIntentNonceTracker.ts"
@@ -31,7 +33,7 @@ import {
     parseEther,
     type Hex
 } from "viem"
-import { privateKeyToAccount } from "viem/accounts"
+import { privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts"
 
 const POLL_INTERVAL_MS = 5_000
 const QUOTE_SUBMISSION_BUDGET_MS = 15_000
@@ -69,6 +71,8 @@ type PersistentScheduleContext = {
     activeClaim: ActiveScheduleClaim | null
     lastTelemetry: AgentCycleTelemetry | null
     panicStopped: boolean
+    /** A stop was decided but is not saved yet; the schedule must not trade until it is. */
+    disablePending: boolean
 }
 
 type PersistentScheduleRuntime = {
@@ -123,12 +127,24 @@ function parseStoredStrategy(value: unknown, config: AgentSmartAccountConfig, ex
     }
 }
 
-async function createPersistentWorkerRuntime() {
-    const config = getAgentSmartAccountConfig()
-    const agentAccount = loadPrivateKey()
+type PersistentWorkerDependencies = {
+    config: AgentSmartAccountConfig
+    agentAccount: PrivateKeyAccount
+    store: AgentMemoryStore
+    readMarket: AgentWorkerDependencies["readMarket"]
+    readValidator: AgentWorkerDependencies["readValidator"]
+    createExecutor: (dependencies: AgentExecutorDependencies) => Pick<AgentExecutor, "executeUserOperation">
+}
+
+/** Dependencies default to the real chain, database, and executor; tests replace them. */
+export async function createPersistentWorkerRuntime(overrides: Partial<PersistentWorkerDependencies> = {}) {
+    const config = overrides.config ?? getAgentSmartAccountConfig()
+    const agentAccount = overrides.agentAccount ?? loadPrivateKey()
     const publicClient = createAgentPublicClient(config)
-    const validatorReader = createViemValidatorReader(publicClient, config.policyHookAddress)
-    const store = new AgentMemoryStore()
+    const validatorReader = overrides.readValidator ?? createViemValidatorReader(publicClient, config.policyHookAddress)
+    const readMarket = overrides.readMarket ?? (strategy => fetchMarketData(strategy, config, publicClient))
+    const createExecutor = overrides.createExecutor ?? (dependencies => new AgentExecutor(dependencies))
+    const store = overrides.store ?? new AgentMemoryStore()
     await store.initialize()
     const workerId = process.env.WOLV_AGENT_WORKER_ID?.trim() || `persistent-bsc-agent-worker-${config.chain.id}`
     const alertNotifier = createAlertNotifier({ webhookUrl: process.env.WOLV_ALERT_WEBHOOK_URL, workerId })
@@ -139,6 +155,16 @@ async function createPersistentWorkerRuntime() {
         return alertId
     }
     const runtimes = new Map<string, PersistentScheduleRuntime>()
+
+    /**
+     * Once the stop is saved, the runtime is forgotten so that a schedule the owner re-enables
+     * starts with a fresh worker. If saving fails the halted runtime stays and is retried.
+     */
+    async function stopSchedule(ownerAddress: string, scheduleId: string, context: PersistentScheduleContext) {
+        context.disablePending = true
+        await store.setScheduleEnabled(ownerAddress, scheduleId, false, Date.now())
+        if (runtimes.get(scheduleId)?.context === context) runtimes.delete(scheduleId)
+    }
 
     function createScheduleRuntime(schedule: Record<string, unknown>, stored: StoredStrategy): PersistentScheduleRuntime {
         const { strategy, sessionEnableSignature } = stored
@@ -152,9 +178,9 @@ async function createPersistentWorkerRuntime() {
         const cached = runtimes.get(scheduleId)
         if (cached && cached.configHash === configHash) return cached
 
-        const context: PersistentScheduleContext = { activeClaim: null, lastTelemetry: null, panicStopped: false }
+        const context: PersistentScheduleContext = { activeClaim: null, lastTelemetry: null, panicStopped: false, disablePending: false }
         const workerReference: { current: AgentWorker | undefined } = { current: undefined }
-        const executor = new AgentExecutor({
+        const executor = createExecutor({
             getConfig: () => config,
             // The owner validator is built from the owner's PUBLIC address and can never sign.
             // The only owner authorization the worker holds is the one-time enable signature
@@ -185,7 +211,7 @@ async function createPersistentWorkerRuntime() {
         })
         const worker = new AgentWorker({
             strategies: [strategy],
-            readMarket: current => fetchMarketData(current, config, publicClient),
+            readMarket,
             readValidator: async current => {
                 const snapshot = await validatorReader(current)
                 const scheduleHashMatches = schedule.policyVersion === "WOLV_AGENT_POLICY_V4"
@@ -218,7 +244,7 @@ async function createPersistentWorkerRuntime() {
                 context.panicStopped = true
                 const active = context.activeClaim
                 if (!active) return
-                await store.setScheduleEnabled(active.ownerAddress, active.scheduleId, false, Date.now()).catch(error => {
+                await stopSchedule(active.ownerAddress, active.scheduleId, context).catch(error => {
                     console.error("Could not disable panic-stopped autonomous schedule:", error instanceof Error ? error.message : String(error))
                 })
                 await store.recordAlert({
@@ -265,10 +291,12 @@ async function createPersistentWorkerRuntime() {
                     await active.submissionUpdate?.catch(() => undefined)
                     const code = isRecord(error) && typeof error.code === "string" ? error.code : "AGENT_EXECUTION_FAILED"
                     const detail = error instanceof Error ? error.message : "Unknown autonomous execution error."
-                    const submissionUncertain = Boolean(active.userOperationHash)
+                    const submissionUncertain = Boolean(active.userOperationHash) || code === "USEROP_SUBMISSION_UNCERTAIN"
                     const fatalPolicyFailure = ["POLICY_HASH_MISMATCH", "POLICY_EXPIRED", "POLICY_REVOKED", "POLICY_NOT_CONFIGURED", "SESSION_REVOKED", "SESSION_NOT_INSTALLED"].includes(code)
                     const disableSchedule = submissionUncertain || fatalPolicyFailure
                     const status = submissionUncertain ? "STOPPED" : "FAILED"
+                    // Block further trades in memory first, in case the writes below fail.
+                    if (disableSchedule) context.disablePending = true
                     await store.updateExecutionClaim(active.claimId, active.ownerAddress, {
                         status, failureCode: code, failureDetail: detail,
                         ...(active.userOperationHash ? { providerReference: active.userOperationHash } : {}),
@@ -276,14 +304,14 @@ async function createPersistentWorkerRuntime() {
                     })
                     active.status = status
                     if (disableSchedule) {
-                        await store.setScheduleEnabled(active.ownerAddress, active.scheduleId, false, Date.now()).catch(disableError => {
+                        await stopSchedule(active.ownerAddress, active.scheduleId, context).catch(disableError => {
                             console.error("Could not disable schedule after uncertain UserOperation submission:", disableError instanceof Error ? disableError.message : String(disableError))
                         })
                     }
                     await store.recordAlert({
                         ownerAddress: active.ownerAddress, claimId: active.claimId,
                         severity: disableSchedule ? "CRITICAL" : "WARNING",
-                        kind: submissionUncertain ? "USEROP_RECEIPT_UNCERTAIN" : code,
+                        kind: active.userOperationHash ? "USEROP_RECEIPT_UNCERTAIN" : code,
                         message: detail, createdAt: Date.now(),
                     }).catch(alertError => {
                         console.error("Could not persist autonomous execution failure alert:", alertError instanceof Error ? alertError.message : String(alertError))
@@ -338,6 +366,16 @@ async function createPersistentWorkerRuntime() {
             await store.recordAlert({ ownerAddress, claimId, severity: "CRITICAL", kind: "WORKER_RUNTIME_INIT_FAILED", message: detail, createdAt: Date.now() })
             return
         }
+        if (runtime.context.disablePending) {
+            await stopSchedule(ownerAddress, scheduleId, runtime.context).catch(error => {
+                console.error("Could not save the pending schedule stop; it will be retried:", error instanceof Error ? error.message : String(error))
+            })
+            await store.updateExecutionClaim(claimId, ownerAddress, {
+                status: "STOPPED", failureCode: "SCHEDULE_DISABLE_PENDING",
+                failureDetail: "This schedule was stopped earlier and does not trade until the owner re-enables it.", at: Date.now(),
+            })
+            return
+        }
         const active: ActiveScheduleClaim = { claimId, scheduleId, ownerAddress, status: "CLAIMED" }
         runtime.context.activeClaim = active
         runtime.context.lastTelemetry = null
@@ -355,7 +393,7 @@ async function createPersistentWorkerRuntime() {
                 if (reason !== "TRIGGER_NOT_MET" && reason !== "SLIPPAGE_HIGH") {
                     const disableSchedule = ["WORKER_PANIC_STOP", "POLICY_HASH_MISMATCH", "POLICY_EXPIRED", "SESSION_REVOKED",
                         "SESSION_NOT_INSTALLED", "POLICY_NOT_CONFIGURED", "TRADE_CAP_EXCEEDED"].includes(reason)
-                    if (disableSchedule && !runtime.context.panicStopped) await store.setScheduleEnabled(ownerAddress, scheduleId, false, Date.now())
+                    if (disableSchedule && !runtime.context.panicStopped) await stopSchedule(ownerAddress, scheduleId, runtime.context)
                     if (!runtime.context.panicStopped) await store.recordAlert({
                         ownerAddress, claimId, severity: disableSchedule ? "CRITICAL" : "WARNING",
                         kind: reason, message: detail, createdAt: Date.now(),

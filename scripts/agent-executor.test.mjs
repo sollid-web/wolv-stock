@@ -17,6 +17,9 @@ import {
   parseEther,
   recoverTypedDataAddress,
 } from "viem";
+import { createServer } from "node:http";
+import { createClient, http } from "viem";
+import { getUserOperationError } from "viem/account-abstraction";
 import { privateKeyToAccount } from "viem/accounts";
 import { encodeAgentBuyCall } from "../lib/smartAccount.ts";
 import { hashAgentPolicy } from "../lib/agentPolicyHash.ts";
@@ -495,6 +498,63 @@ test("labels bundler validation rejections and feeds them into worker failure re
   );
   assert.equal(harness.failures[0].code, "BUNDLER_MEMPOOL_REJECTED");
   assert.equal(harness.telemetry.at(-1).code, "BUNDLER_MEMPOOL_REJECTED");
+});
+
+/** Sends one JSON-RPC request through viem's real HTTP transport to a stub bundler. */
+async function submitThroughStubBundler(method, respond) {
+  const server = createServer((request, response) => {
+    request.resume();
+    respond(response);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const client = createClient({
+    transport: http(`http://127.0.0.1:${server.address().port}`, { timeout: 200, retryCount: 0 }),
+  });
+  const harness = createHarness({
+    createAccountClient: async () => ({
+      account: { address: ACCOUNT },
+      client: {
+        sendUserOperation: async () => {
+          try {
+            return await client.request({ method, params: [] });
+          } catch (error) {
+            throw getUserOperationError(error, { sender: ACCOUNT, nonce: 0n, callData: "0x", signature: "0x" });
+          }
+        },
+        waitForUserOperationReceipt: async () => { throw new Error("should not poll"); },
+      },
+    }),
+  });
+  try {
+    await harness.executor.executeUserOperation(harness.intent);
+  } catch (error) {
+    return error.code;
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
+test("separates submissions the bundler may have accepted from definite rejections", async t => {
+  const rpcError = message => response => response
+    .setHeader("content-type", "application/json")
+    .end(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32500, message } }));
+  const status = code => response => { response.statusCode = code; response.end("{}"); };
+  const SEND = "eth_sendUserOperation";
+  for (const [label, method, respond, expected] of [
+    ["no reply", SEND, () => {}, "USEROP_SUBMISSION_UNCERTAIN"],
+    ["dropped connection", SEND, response => response.destroy(), "USEROP_SUBMISSION_UNCERTAIN"],
+    ["gateway error", SEND, status(502), "USEROP_SUBMISSION_UNCERTAIN"],
+    ["already known", SEND, rpcError("already known"), "USEROP_SUBMISSION_UNCERTAIN"],
+    ["nonce already used", SEND, rpcError("AA25 invalid account nonce"), "USEROP_SUBMISSION_UNCERTAIN"],
+    ["validation rejection", SEND, rpcError("AA23 reverted"), "BUNDLER_MEMPOOL_REJECTED"],
+    ["rate limited", SEND, status(429), "BUNDLER_MEMPOOL_REJECTED"],
+    ["no reply while estimating gas", "eth_estimateUserOperationGas", () => {}, "BUNDLER_MEMPOOL_REJECTED"],
+  ]) {
+    await t.test(label, async () => {
+      assert.equal(await submitThroughStubBundler(method, respond), expected);
+    });
+  }
 });
 
 test("labels included-but-reverted UserOperations and receipt timeouts distinctly", async t => {

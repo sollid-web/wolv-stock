@@ -302,6 +302,36 @@ test("panic-stops on consecutive RPC failures, alerts, and clears pending intent
   assert.equal(harness.telemetry.length, recordsBeforeRetry);
 });
 
+test("repeated execution failures count once per cycle and trip the panic stop", async () => {
+  const harness = createHarness({
+    onIntent: intent => {
+      harness.worker.reportExecutionFailure(intent.strategyId, "BUNDLER_MEMPOOL_REJECTED", "rejected");
+      harness.worker.acknowledgeIntent(intent.strategyId);
+      throw new Error("rejected");
+    },
+  }, { maxConsecutiveFailures: 3 });
+  await harness.worker.evaluateOnce();
+  await harness.worker.evaluateOnce();
+  assert.equal(harness.alerts.length, 0);
+  await harness.worker.evaluateOnce();
+  assert.equal(harness.alerts.length, 1);
+});
+
+test("a successful execution clears earlier execution failures", async () => {
+  let failing = true;
+  const harness = createHarness({
+    onIntent: intent => {
+      harness.worker.acknowledgeIntent(intent.strategyId);
+      if (failing) throw new Error("rejected");
+    },
+  });
+  for (const next of [true, false, true, false]) {
+    failing = next;
+    await harness.worker.evaluateOnce();
+  }
+  assert.equal(harness.alerts.length, 0);
+});
+
 test("does not prepare duplicate intents while an intent is pending", async () => {
   const { worker, telemetry, intents } = createHarness();
   await worker.evaluateOnce();
