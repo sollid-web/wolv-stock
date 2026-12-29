@@ -7,7 +7,7 @@ import CategoryTabs from "@/components/CategoryTabs";
 import { RWA_TABS, parseTabId } from "@/lib/rwaData";
 import GlobalNav from "@/components/GlobalNav";
 import { filterSpotEligibleAssets } from "@/lib/compliance";
-import { parseRwaAssetRecords, parseRwaPlatformRecords, type RwaAssetRecord } from "@/lib/spotAssets";
+import { parseRwaAssetRecords, parseRwaPlatformRecords, type RwaAssetRecord, type RwaPlatformRecord } from "@/lib/spotAssets";
 
 export const dynamic = "force-dynamic";
 
@@ -29,8 +29,8 @@ export default async function Trade({ searchParams }: { searchParams: Promise<{ 
         err: (error instanceof Error ? error.message : String(error)).slice(0, 160),
       })),
   ]);
-  const platforms = platformResponse.data;
-  const allTokens = filterSpotEligibleAssets(list.data);
+  const platforms: RwaPlatformRecord[] = platformResponse.data;
+  const allTokens: RwaAssetRecord[] = filterSpotEligibleAssets<RwaAssetRecord>(list.data);
   const slim = allTokens.map((t) => ({
     tokenContractAddress: t.tokenContractAddress,
     tokenLogoUrl: t.tokenLogoUrl ?? undefined,

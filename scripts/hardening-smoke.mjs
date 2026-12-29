@@ -22,36 +22,26 @@ for (const path of ["/", "/gap", "/trade", "/wallet", "/agent"]) {
 const home = await request("/");
 assert.match(home.text, /<title>WOLV — Tokenized Stocks, On-Chain Execution<\/title>/);
 assert.match(home.text, /TOKENIZED STOCKS/);
-assert.match(home.text, /ON-CHAIN EXECUTION/);
-assert.match(home.text, /Execution opportunities/);
-assert.match(home.text, /WOLV market intelligence/);
+assert.match(home.text, /CLEARER DECISIONS/);
+assert.match(home.text, /Explore opportunities/);
+assert.match(home.text, /Reference-backed data/);
 assert.doesNotMatch(home.text, /WOLV Stock Terminal/);
 
-const walletStatus = await request("/api/agent/wallet");
+const operatorStatus = await request("/api/agent/control");
 assert.ok(
-  walletStatus.response.status === 401 || walletStatus.response.status === 503,
-  `unauthenticated wallet request must be denied, got HTTP ${walletStatus.response.status}`,
+  operatorStatus.response.status === 401 || operatorStatus.response.status === 503,
+  `unauthenticated operator request must be denied, got HTTP ${operatorStatus.response.status}`,
 );
-assert.equal(walletStatus.response.headers.get("cache-control"), "no-store");
-assert.doesNotMatch(walletStatus.text, /"addresses"|"balances"|"settings"/);
+assert.equal(operatorStatus.response.headers.get("cache-control"), "no-store");
+assert.doesNotMatch(operatorStatus.text, /"addresses"|"balances"|"settings"/);
 
-const agentQuote = await request("/api/agent/quote", {
-  method: "POST",
-  headers: { "content-type": "application/json" },
-  body: JSON.stringify({
-    direction: "BUY",
-    tokenAddress: "0x0000000000000000000000000000000000000001",
-    amount: "5",
-    chainId: "56",
-    slippageBps: 100,
-  }),
-});
+const agentPolicy = await request("/api/agent/policy");
 assert.ok(
-  agentQuote.response.status === 401 || agentQuote.response.status === 503,
-  `unauthenticated agent quote request must be denied, got HTTP ${agentQuote.response.status}`,
+  agentPolicy.response.status === 401 || agentPolicy.response.status === 503,
+  `unauthenticated agent policy request must be denied, got HTTP ${agentPolicy.response.status}`,
 );
-assert.equal(agentQuote.response.headers.get("cache-control"), "no-store");
-assert.match(agentQuote.text, /"status":"REJECTED"/);
+assert.equal(agentPolicy.response.headers.get("cache-control"), "no-store");
+assert.doesNotMatch(agentPolicy.text, /"privateKey"|"secret"|"addresses"/i);
 
 await expectStatus("quote missing parameters", "/api/quote", 400);
 const minimumQuoteError = await expectStatus("quote below minimum", "/api/quote?toToken=0x0000000000000000000000000000000000000001&amount=2000000000000000000&userWalletAddress=0x1111111111111111111111111111111111111111", 400);

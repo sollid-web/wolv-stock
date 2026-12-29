@@ -218,25 +218,59 @@ export async function getPortfolioOverview(address: string, timeFrame = "2") {
 // RWA — list all tokenized stocks
 // Optional filters per Binance RWA Data docs: platformId (ondo | bstock) and tabId (sector tab, integer).
 // With no arguments the request is unchanged (complete list).
-const getCachedRWATokenList = unstable_cache(
-  async (platform: string | null, tabId: number | null) => {
-    const params: Record<string, string> = {};
-    if (platform) params.platformId = platform;
-    if (tabId != null) params.tabId = String(tabId);
-    return get("/api/v1/dex/market/rwa/tokens", params, true);
-  },
-  ["binance-rwa-token-list"],
-  { revalidate: 60 }
-);
+type RwaTokenListCacheEntry = { response: Record<string, unknown>; cachedAt: number };
+const staleRwaTokenLists = new Map<string, RwaTokenListCacheEntry>();
+const tokenListRefreshes = new Map<string, Promise<Record<string, unknown>>>();
+const STALE_RWA_TOKEN_LIST_MAX_AGE_MS = 5 * 60_000;
+const RWA_TOKEN_LIST_CACHE_TTL_MS = 60_000;
+const RWA_TOKEN_LIST_RETRY_BACKOFF_MS = 15_000;
+const failedRwaTokenListRefreshes = new Map<string, number>();
 
-export function getRWATokenList(platform?: string, tabId?: number) {
-  return getCachedRWATokenList(platform ?? null, tabId ?? null).then((response: unknown) => {
-    const allowEmpty = platform != null || tabId != null;
+export async function getRWATokenList(platform?: string, tabId?: number) {
+  const normalizedPlatform = platform ?? null;
+  const normalizedTabId = tabId ?? null;
+  const cacheKey = `${normalizedPlatform ?? ""}:${normalizedTabId ?? ""}`;
+  const allowEmpty = normalizedPlatform != null || normalizedTabId != null;
+  const now = Date.now();
+  const cached = staleRwaTokenLists.get(cacheKey);
+  if (cached && now - cached.cachedAt < RWA_TOKEN_LIST_CACHE_TTL_MS) return cached.response;
+  const existingRefresh = tokenListRefreshes.get(cacheKey);
+  if (existingRefresh) return existingRefresh;
+  const failedAt = failedRwaTokenListRefreshes.get(cacheKey);
+  if (failedAt && now - failedAt < RWA_TOKEN_LIST_RETRY_BACKOFF_MS) {
+    if (cached && now - cached.cachedAt <= STALE_RWA_TOKEN_LIST_MAX_AGE_MS) return cached.response;
+    throw new Error("Binance RWA token-list unavailable");
+  }
+
+  const refresh = get("/api/v1/dex/market/rwa/tokens", {
+    ...(normalizedPlatform ? { platformId: normalizedPlatform } : {}),
+    ...(normalizedTabId != null ? { tabId: String(normalizedTabId) } : {}),
+  }, true).then((response) => {
     if (!isRwaAssetListResponse(response, { allowEmpty })) {
       throw new Error("RWA token-list response had an unexpected shape");
     }
+    staleRwaTokenLists.set(cacheKey, { response, cachedAt: Date.now() });
+    failedRwaTokenListRefreshes.delete(cacheKey);
     return response;
+  }).catch((error: unknown) => {
+    failedRwaTokenListRefreshes.set(cacheKey, Date.now());
+    const message = error instanceof Error ? error.message.slice(0, 200) : "unknown upstream failure";
+    console.warn("Binance RWA token-list refresh failed", { platform: normalizedPlatform, tabId: normalizedTabId, message });
+    const stale = staleRwaTokenLists.get(cacheKey);
+    if (stale && Date.now() - stale.cachedAt <= STALE_RWA_TOKEN_LIST_MAX_AGE_MS) {
+      console.warn("Serving bounded stale Binance RWA token list", {
+        platform: normalizedPlatform,
+        tabId: normalizedTabId,
+        ageMs: Date.now() - stale.cachedAt,
+      });
+      return stale.response;
+    }
+    throw error;
+  }).finally(() => {
+    tokenListRefreshes.delete(cacheKey);
   });
+  tokenListRefreshes.set(cacheKey, refresh);
+  return refresh;
 }
 
 // RWA — price for specific tokens

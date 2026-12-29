@@ -2924,12 +2924,17 @@ export class AgentMemoryStore implements AgentMemoryStorePort {
   private async runMigrations(): Promise<void> {
     await this.sql.begin(async (transaction) => {
       await transaction`SELECT pg_advisory_xact_lock(${MIGRATION_LOCK_ID})`;
-      await transaction`
-        CREATE TABLE IF NOT EXISTS wolv_agent_memory_migrations (
-          version integer PRIMARY KEY,
-          applied_at timestamptz NOT NULL DEFAULT now()
-        )
+      const migrationTable = await transaction`
+        SELECT to_regclass('public.wolv_agent_memory_migrations') AS relation
       `;
+      if (!migrationTable[0]?.relation) {
+        await transaction`
+          CREATE TABLE wolv_agent_memory_migrations (
+            version integer PRIMARY KEY,
+            applied_at timestamptz NOT NULL DEFAULT now()
+          )
+        `;
+      }
       const existing = await transaction`SELECT version FROM wolv_agent_memory_migrations`;
       const applied = new Set(existing.map((row) => Number(row.version)));
       for (const migration of MIGRATIONS) {

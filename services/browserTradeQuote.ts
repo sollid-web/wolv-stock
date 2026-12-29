@@ -262,8 +262,21 @@ export async function handleBrowserTradeQuoteRequest(
                 body: { error: `Minimum order amount is ${MINIMUM_ORDER_USDT} USDT (approximately $${MINIMUM_ORDER_USDT}).` },
             }
         }
-        return { status: 502, body: { error: "Quote service is temporarily unavailable" } }
+        const upstream = describeUpstreamError(error)
+        return {
+            status: upstream ? 503 : 502,
+            body: upstream
+                ? { error: "The quote provider is temporarily unavailable. No trade was created.", code: "QUOTE_PROVIDER_UNAVAILABLE" }
+                : { error: "The quote provider returned an invalid response. No trade was created.", code: "QUOTE_PROVIDER_INVALID_RESPONSE" },
+        }
     }
+}
+
+function describeUpstreamError(error: unknown): string | null {
+    if (!(error instanceof Error)) return null
+    if (error.name === "TimeoutError" || error.name === "AbortError" || /fetch failed|timed out/i.test(error.message)) return "transient"
+    if (/Binance Web3 API returned invalid JSON|Binance RWA token-list unavailable/i.test(error.message)) return "transient"
+    return null
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

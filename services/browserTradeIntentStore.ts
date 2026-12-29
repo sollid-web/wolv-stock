@@ -317,12 +317,17 @@ export class BrowserTradeIntentStore implements BrowserTradeIntentStorePort {
     private async runMigrations(): Promise<void> {
         await this.sql.begin(async (transaction) => {
             await transaction`SELECT pg_advisory_xact_lock(${MIGRATION_LOCK_ID})`
-            await transaction`
-                CREATE TABLE IF NOT EXISTS wolv_trading_schema_migrations (
-                    version integer PRIMARY KEY,
-                    applied_at timestamptz NOT NULL DEFAULT now()
-                )
+            const migrationTable = await transaction`
+                SELECT to_regclass('public.wolv_trading_schema_migrations') AS relation
             `
+            if (!migrationTable[0]?.relation) {
+                await transaction`
+                    CREATE TABLE wolv_trading_schema_migrations (
+                        version integer PRIMARY KEY,
+                        applied_at timestamptz NOT NULL DEFAULT now()
+                    )
+                `
+            }
             for (const migration of MIGRATIONS) {
                 const applied = await transaction`
                     SELECT version FROM wolv_trading_schema_migrations WHERE version = ${migration.version}
