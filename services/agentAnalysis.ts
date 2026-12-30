@@ -168,7 +168,7 @@ export function validateAnalysis(
   };
 }
 
-function resolveModelConfig(): ModelConfig | null {
+export function resolveModelConfig(): ModelConfig | null {
   const apiKey = process.env.WOLV_AI_API_KEY ?? process.env.GROQ_API_KEY ?? process.env.OPENAI_API_KEY;
   if (!apiKey) return null;
   const configuredBase = process.env.WOLV_AI_BASE_URL ?? process.env.OPENAI_API_BASE;
@@ -196,7 +196,7 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
-function readModelContent(value: unknown): string | null {
+export function readModelContent(value: unknown): string | null {
   if (!isRecord(value) || !Array.isArray(value.choices) ||
     !isRecord(value.choices[0]) || !isRecord(value.choices[0].message) ||
     typeof value.choices[0].message.content !== "string") return null;
