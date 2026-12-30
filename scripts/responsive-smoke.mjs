@@ -46,6 +46,7 @@ function testEnvironment() {
     BAW_EXECUTION_ENABLED: "false",
     BAW_WALLET_API_TOKEN: "",
     WOLV_TRADING_DATABASE_URL: "",
+    WOLV_AGENT_DATABASE_URL: "",
     BAW_EXECUTION_DATABASE_URL: "",
   };
 }
