@@ -297,12 +297,26 @@ test("storage and input guards run before any provider quote request", async (t)
   });
 });
 
+test("a SWAP quote is shown as a price only, and buying with it stays blocked", async () => {
+  const store = new MemoryTradeStore();
+  const { quote } = await createQuote(store, { getQuote: async () => quoteResponse({ executionMode: "SWAP" }) });
+  assert.equal(quote.status, "QUOTED");
+  assert.equal(quote.executionMode, "SWAP");
+  assert.equal(quote.executionEligibility, "NOT_AVAILABLE");
+  const result = await rejectUnsupportedBrowserExecution({
+    executionId: EXECUTION_ID, quoteId: quote.quoteId, quoteBinding: quote.quoteBinding, wallet: WALLET, toToken: TOKEN,
+    amount: AMOUNT, operation: "SWAP", now: NOW, store,
+  });
+  assert.equal(result.code, "UNSUPPORTED_SWAP_SCHEMA");
+});
+
 test("malformed quote output and missing reference data fail closed", async (t) => {
   const cases = [
     ["missing quote id", { quoteId: undefined }, undefined],
     ["malformed quote id", { quoteId: "quote_123" }, undefined],
     ["wrong chain", { binanceChainId: "97" }, undefined],
-    ["wrong execution mode", { executionMode: "SWAP" }, undefined],
+    ["unknown execution mode", { executionMode: "OTHER" }, undefined],
+    ["missing execution mode", { executionMode: undefined }, undefined],
     ["wrong source token", { fromToken: { tokenContractAddress: TOKEN, tokenUnitPrice: "1", decimal: "18" } }, undefined],
     ["wrong destination token", { toToken: { tokenContractAddress: BSC_USDT_ADDRESS, decimal: "18" } }, undefined],
     ["missing output decimals", { toToken: { tokenContractAddress: TOKEN } }, undefined],
