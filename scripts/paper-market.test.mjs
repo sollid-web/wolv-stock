@@ -87,6 +87,12 @@ test("a candidate with no liquidity in either direction fails the cost test", as
   }
 });
 
+test("tokens worth less than the 5 USDT minimum to sell back replace an earlier pass", async () => {
+  const back = (_token, buying) => (buying ? 100 : refusal(40375));
+  const [row] = await market({ back }).testCandidates([asset(1, "AAA")], [candidate(1, "AAA", 99.9)]);
+  assert.equal(row.returnedMicros, null);
+});
+
 test("lists tokens returning at least 99 of 100 USDT, cheapest first, at most 20, one per ticker", () => {
   const list = chooseList([
     candidate(1, "AAA", 99), candidate(2, "BBB", 98.99), candidate(3, "CCC", 99.9), candidate(4, "CCC", 99.8, { issuer: "ondo" }), candidate(5, "DDD", null),

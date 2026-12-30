@@ -30,7 +30,8 @@ const USDT_ADDRESS = "0x55d398326f99059fF775485246999027B3197955";
 /** Quotes need a wallet address; nothing is ever sent from this one. */
 const QUOTE_WALLET = "0x000000000000000000000000000000000000dEaD";
 const USDT_UNITS_PER_MICRO = 10n ** 12n;
-const NO_LIQUIDITY_CODES = new Set([40374, 40367]);
+/** No route, no pool, or worth less than the 5 USDT minimum order. */
+const NO_LIQUIDITY_CODES = new Set([40374, 40367, 40375]);
 const CLOSED_STATUSES = new Set(["paused", "closed", "halted", "suspended"]);
 const PARALLEL_TOKENS = 4;
 const HOUR_MS = 3_600_000;
