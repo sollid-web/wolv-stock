@@ -106,7 +106,7 @@ export class BrowserTradeIntentStore implements BrowserTradeIntentStorePort {
     private readonly sql: Sql
     private readonly ready: Promise<void>
 
-    constructor(databaseUrl = process.env.WOLV_TRADING_DATABASE_URL) {
+    constructor(databaseUrl = process.env.WOLV_TRADING_DATABASE_URL || process.env.WOLV_AGENT_DATABASE_URL) {
         if (!databaseUrl) throw new BrowserTradeIntentStoreError("NOT_CONFIGURED")
         if (!isSafePostgresUrl(databaseUrl)) throw new BrowserTradeIntentStoreError("INVALID_DATABASE_URL")
         this.sql = postgres(databaseUrl, {

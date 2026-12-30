@@ -19,6 +19,7 @@ import {
   handleBrowserTradeQuoteRequest,
 } from "../services/browserTradeQuote.ts";
 import {
+  BrowserTradeIntentStore,
   BrowserTradeIntentStoreError,
   hashQuoteBinding,
 } from "../services/browserTradeIntentStore.ts";
@@ -546,4 +547,19 @@ test("receipt verification requires successful status and expected token transfe
   await t.test("below minimum", () => {
     assert.equal(verifySwapReceiptOutput({ ...base, minimumOutputAmount: "101" }).state, "OUTPUT_MISMATCH");
   });
+});
+
+test("saved quotes use the agent database when no trading database is set", (t) => {
+  const names = ["WOLV_TRADING_DATABASE_URL", "WOLV_AGENT_DATABASE_URL"];
+  const saved = names.map((name) => [name, process.env[name]]);
+  t.after(() => { for (const [name, value] of saved) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
+  // An unusable address is refused before connecting, which shows which setting was read.
+  const outcome = (trading, agent) => {
+    process.env.WOLV_TRADING_DATABASE_URL = trading;
+    process.env.WOLV_AGENT_DATABASE_URL = agent;
+    try { new BrowserTradeIntentStore(); return "CONNECTED"; } catch (error) { return error.code; }
+  };
+  assert.equal(outcome("", ""), "NOT_CONFIGURED");
+  assert.equal(outcome("", "not-an-address"), "INVALID_DATABASE_URL");
+  assert.equal(outcome("not-an-address", "postgres://user:pass@127.0.0.1:1/db"), "INVALID_DATABASE_URL");
 });
