@@ -17,6 +17,7 @@ const RULES = [
   'Return only JSON: {"views":[{"ticker","action","confidence","reason","facts"}]} with one entry for every stock supplied.',
   'action is "BUY", "SELL" or "WAIT". confidence is a whole number from 1 (weak) to 5 (strong).',
   "reason is one plain sentence of at most 200 characters that a beginner understands, using only the supplied numbers.",
+  "Copy each ticker exactly as supplied, including any number in brackets.",
   "facts lists the names of the supplied facts you relied on, and at least one. A null fact is unknown: never rely on it.",
   "roundTripCostPercent is lost by buying and selling. An expected move must be clearly larger than it.",
   "Waiting is a good answer and usually the right one. Do not use outside knowledge, news or predictions of certainty.",
@@ -32,6 +33,7 @@ export async function requestViews(
   options: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
 ): Promise<StockView[] | null> {
   if (snapshots.length === 0) return [];
+  const labels = stockLabels(snapshots);
   const config = resolveModelConfig();
   if (!config) return fail(style, "No AI provider key is configured.");
   try {
@@ -43,7 +45,7 @@ export async function requestViews(
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: `${RULES} Your style: ${STYLE_GOALS[style]}` },
-          { role: "user", content: JSON.stringify({ stocks: snapshots.map(({ ticker, facts }) => ({ ticker, facts })) }) },
+          { role: "user", content: JSON.stringify({ stocks: snapshots.map(({ facts }, index) => ({ ticker: labels[index], facts })) }) },
         ],
       }),
       signal: AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS),
@@ -64,10 +66,19 @@ export function parseViews(content: string, snapshots: StockSnapshot[], style: S
   const decoded: unknown = JSON.parse(content);
   if (!isRecord(decoded) || !Array.isArray(decoded.views)) throw new Error("The AI answer did not have the expected shape.");
   const entries = decoded.views.filter(isRecord);
-  return snapshots.map((snapshot) => {
-    const matches = entries.filter((entry) => String(entry.ticker).trim().toUpperCase() === snapshot.ticker.trim().toUpperCase());
+  const labels = stockLabels(snapshots);
+  return snapshots.map((snapshot, index) => {
+    const matches = entries.filter((entry) => String(entry.ticker).trim().toUpperCase() === labels[index]);
     return matches.length === 1 ? parseEntry(matches[0], snapshot, style) : wait(snapshot, "No clear view this time.");
   });
+}
+
+/** Two issuers can offer the same stock at different prices, so those are numbered: "NVDA (1)", "NVDA (2)". */
+function stockLabels(snapshots: StockSnapshot[]): string[] {
+  const names = snapshots.map((snapshot) => snapshot.ticker.trim().toUpperCase());
+  return names.map((name, index) => names.indexOf(name) === names.lastIndexOf(name)
+    ? name
+    : `${name} (${names.slice(0, index + 1).filter((other) => other === name).length})`);
 }
 
 function parseEntry(entry: Record<string, unknown>, snapshot: StockSnapshot, style: Style): StockView {

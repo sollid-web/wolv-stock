@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { accountValue, planOrders, revalue } from "../lib/paperAgentRules.ts";
+import { accountValue, holdingKey, planOrders, revalue } from "../lib/paperAgentRules.ts";
 
 const USD = 1_000_000n;
 const ONE = 10n ** 18n;
@@ -123,7 +123,7 @@ test("no buy outside the allowed stocks, compared without regard to case", () =>
 test("no buy and sell of the same stock in one cycle", () => {
   const result = plan({ positions: [held(A, "AAA", 500, 1000)], views: [view(A, "BUY", 5)] });
   assert.deepEqual(result.orders.map((order) => order.direction), ["SELL"]);
-  assert.equal(buys(plan({ soldTokens: [A] })).length, 0);
+  assert.equal(buys(plan({ soldTickers: ["aaa"] })).length, 0);
 });
 
 test("paused agents do nothing, including loss-limit sells", () => {
@@ -137,9 +137,9 @@ test("stopping agents sell everything and never buy", () => {
   assert.deepEqual(result.orders.map((order) => [order.direction, order.ticker, order.cause]), [["SELL", "AAA", "STOP"], ["SELL", "BBB", "STOP"]]);
 });
 
-test("values holdings at the sell price; with no snapshot they keep the last value and its time", () => {
+test("values each holding by its own sell quote; with none they keep the last value and its time", () => {
   const old = { ...held(B, "BBB", 700), valuedAt: 1 };
-  const [fresh, kept] = revalue([held(A, "AAA", 500), old], [snap(A, "AAA", { sellPriceMicros: 90n * USD })], NOW);
+  const [fresh, kept] = revalue([held(A, "AAA", 500), old], new Map([[holdingKey(A, 5n * ONE), { valueMicros: 450n * USD, observedAt: NOW }]]));
   assert.equal(fresh.lastValueMicros, 450n * USD);
   assert.equal(fresh.valuedAt, NOW);
   assert.deepEqual(kept, old);
@@ -154,4 +154,17 @@ test("without views it explains itself and does not buy", () => {
 
 test("waiting is explained", () => {
   assert.match(plan({ views: [view(A, "WAIT", 1)] }).summary, /nothing looked good enough/i);
+});
+
+test("the per-stock limit counts every issuer's token for that stock", () => {
+  const other = { positions: [held(A, "NVDA", 2000)], snapshots: [snap(A, "NVDA"), snap(B, "nvda")], views: [view(B)] };
+  assert.equal(buys(plan({ agent: agent({ cashMicros: 8_000n * USD }), ...other })).length, 0);
+});
+
+test("a stock sold this cycle is not bought back through another issuer", () => {
+  const result = plan({
+    agent: agent({ cashMicros: 9_000n * USD }), positions: [held(A, "NVDA", 900, 1000)],
+    snapshots: [snap(A, "NVDA"), snap(B, "NVDA")], views: [view(B)],
+  });
+  assert.deepEqual(result.orders.map((order) => order.direction), ["SELL"]);
 });

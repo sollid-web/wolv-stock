@@ -5,6 +5,7 @@ import {
   STYLES,
   type AgentStatus,
   type Fill,
+  type HoldingValue,
   type PaperAgent,
   type PlannedOrder,
   type Position,
@@ -14,7 +15,7 @@ import {
 } from "../lib/paperAgentTypes.ts";
 import { applyFill, fillOrder } from "../lib/paperFills.ts";
 import type { requestViews } from "./paperAgentViews.ts";
-import { chooseList, PROBE_MICROS, type Candidate, type PaperMarket, type PricePoint } from "./paperMarket.ts";
+import { chooseList, PROBE_MICROS, referencePrices, type Candidate, type PaperMarket, type PricePoint } from "./paperMarket.ts";
 
 export type RunnableAgent = { agent: PaperAgent; positions: Position[]; ordersToday: number };
 export type DecisionInput = {
@@ -52,10 +53,18 @@ export interface PaperStore {
 
 export type CycleDependencies = {
   store: PaperStore;
-  market: Pick<PaperMarket, "loadAssets" | "testCandidates" | "snapshot" | "quote">;
+  market: Pick<PaperMarket, "loadAssets" | "testCandidates" | "snapshot" | "valueHoldings" | "quote">;
   views: typeof requestViews;
   now: () => number;
   workerId: string;
+};
+
+type Watched = {
+  snapshots: StockSnapshot[];
+  listed: Set<string>;
+  /** What each holding could be sold for, by holdingKey. */
+  values: Map<string, HoldingValue>;
+  references: Map<string, bigint>;
 };
 
 const HISTORY_MS = (7 * 24 + 6) * 3_600_000;
@@ -77,7 +86,7 @@ export async function runCycle(deps: CycleDependencies): Promise<"RAN" | "ALREAD
   const viewsByStyle = await think(deps, scanId, watched.snapshots, watched.listed);
   for (const runnable of agents) {
     try {
-      const decision = await decide(deps, scanId, dayUtc, runnable, watched.snapshots, viewsByStyle.get(runnable.agent.style) ?? null);
+      const decision = await decide(deps, scanId, dayUtc, runnable, watched, viewsByStyle.get(runnable.agent.style) ?? null);
       if (!await store.commitDecision(decision)) log("paper_decision_discarded", { agentId: runnable.agent.id });
     } catch (error) {
       log("paper_agent_failed", { agentId: runnable.agent.id, cause: message(error) });
@@ -92,7 +101,7 @@ async function watch(
   { store, market, now }: CycleDependencies,
   scanId: string,
   agents: RunnableAgent[],
-): Promise<{ snapshots: StockSnapshot[]; listed: Set<string> } | null> {
+): Promise<Watched | null> {
   let assets: Awaited<ReturnType<PaperMarket["loadAssets"]>>;
   try {
     assets = await market.loadAssets();
@@ -102,8 +111,8 @@ async function watch(
   }
   if (assets.length === 0) return null;
   const tested = await market.testCandidates(assets, await store.loadCandidates());
-  const held = agents.flatMap(({ positions }) => positions.map((position) => position.token));
-  const byLowerCase = new Map([...chooseList(tested), ...held].map((token) => [token.toLowerCase(), token]));
+  const holdings = agents.flatMap(({ positions }) => positions);
+  const byLowerCase = new Map([...chooseList(tested), ...holdings.map((position) => position.token)].map((token) => [token.toLowerCase(), token]));
   const tokens = [...byLowerCase.values()];
   const snapshots = await market.snapshot(assets, tokens, await store.loadHistory(tokens, now() - HISTORY_MS));
 
@@ -115,9 +124,10 @@ async function watch(
   });
   const listed = new Set(chooseList(candidates).map((token) => token.toLowerCase()));
   await store.saveCandidates(candidates.map((row) => ({ ...row, listed: listed.has(row.token.toLowerCase()) })));
-  if (snapshots.length === 0) return null;
+  const values = await market.valueHoldings(assets, holdings);
+  if (snapshots.length === 0 && values.size === 0) return null;
   await store.saveSnapshots(scanId, snapshots);
-  return { snapshots, listed };
+  return { snapshots, listed, values, references: referencePrices(assets) };
 }
 
 async function think(
@@ -145,11 +155,11 @@ async function decide(
   scanId: string,
   dayUtc: string,
   runnable: RunnableAgent,
-  snapshots: StockSnapshot[],
+  { snapshots, values, references }: Watched,
   views: StockView[] | null,
 ): Promise<DecisionInput> {
   const now = deps.now();
-  let positions = revalue(runnable.positions, snapshots, now);
+  let positions = revalue(runnable.positions, values);
   let ordersToday = runnable.ordersToday;
   const value = accountValue(runnable.agent, positions);
   let agent = runnable.agent.dayUtc === dayUtc ? runnable.agent : { ...runnable.agent, dayUtc, dayStartValueMicros: value };
@@ -157,7 +167,7 @@ async function decide(
   const missed: string[] = [];
 
   async function execute(order: PlannedOrder): Promise<void> {
-    const result = await quoteAndFill(deps, order, snapshots);
+    const result = await quoteAndFill(deps, order, references);
     if (!result.ok) {
       missed.push(`Wanted to ${order.direction === "BUY" ? "buy" : "sell"} ${order.ticker}, but ${result.reason}`);
       return;
@@ -173,7 +183,7 @@ async function decide(
   // Sells go first, then the buy is planned again with the cash they actually raised.
   const sells = planOrders({ agent, positions, snapshots, views, ordersToday, now }).orders.filter((order) => order.direction === "SELL");
   for (const order of sells) await execute(order);
-  const plan = planOrders({ agent, positions, snapshots, views, ordersToday, now, soldTokens: sells.map((order) => order.token) });
+  const plan = planOrders({ agent, positions, snapshots, views, ordersToday, now, soldTickers: sells.map((order) => order.ticker) });
   for (const order of plan.orders) if (order.direction === "BUY") await execute(order);
 
   const stopping = agent.status === "STOPPING";
@@ -194,21 +204,21 @@ async function decide(
 async function quoteAndFill(
   { market, now }: CycleDependencies,
   order: PlannedOrder,
-  snapshots: StockSnapshot[],
+  references: Map<string, bigint>,
 ): Promise<{ ok: true; fill: Fill; tokenDecimals: number } | { ok: false; reason: string }> {
-  const nobody = { ok: false as const, reason: "nobody was offering to trade it." };
-  const snapshot = snapshots.find((row) => sameToken(row, order));
-  if (!snapshot) return nobody;
+  const unchecked = { ok: false as const, reason: "its price could not be checked." };
+  const reference = references.get(order.token.toLowerCase());
+  if (reference === undefined) return unchecked;
   try {
     const quote = await market.quote(order.direction, order.token, order.amountIn);
-    if (!quote) return nobody;
-    const result = fillOrder(order, quote, snapshot.referencePriceMicros, now());
+    if (!quote) return { ok: false, reason: "nobody was offering to trade it." };
+    const result = fillOrder(order, quote, reference, now());
     return result.ok
       ? { ...result, tokenDecimals: quote.tokenDecimals }
       : { ok: false, reason: `the price offered was not safe to use. ${result.reason}` };
   } catch (error) {
     log("paper_quote_failed", { ticker: order.ticker, cause: message(error) });
-    return { ok: false, reason: "its price could not be checked." };
+    return unchecked;
   }
 }
 

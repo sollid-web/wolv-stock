@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { holdingKey } from "../lib/paperAgentRules.ts";
 import { runCycle } from "../services/paperCycle.ts";
 
 const USD = 1_000_000n;
@@ -54,7 +55,7 @@ class MemoryStore {
 /** Two stocks at 100 USDT with no trading cost, unless a test says otherwise. */
 class FakeMarket {
   constructor(now, overrides = {}) { this.now = now; this.prices = { [A]: 100n, [B]: 100n }; this.listed = [A]; this.noQuote = new Set(); this.unpriced = new Set(); Object.assign(this, overrides); }
-  async loadAssets() { return [{ tokenContractAddress: A, underlyingTicker: "AAA" }, { tokenContractAddress: B, underlyingTicker: "BBB" }]; }
+  async loadAssets() { return [{ tokenContractAddress: A, underlyingTicker: "AAA", referencePrice: "100" }, { tokenContractAddress: B, underlyingTicker: "BBB", referencePrice: "100" }]; }
   async testCandidates() { return [[A, "AAA"], [B, "BBB"]].map(([token, ticker]) => ({ token, ticker, issuer: "bstock", lastTestedAt: 1, returnedMicros: this.listed.includes(token) ? 100n * USD : null, listed: false })); }
   async snapshot(_assets, tokens) {
     this.asked = tokens;
@@ -64,6 +65,10 @@ class FakeMarket {
       referencePriceMicros: this.prices[token] * USD,
       facts: { change24hPercent: null, change7dPercent: null, gapPercent: -1, roundTripCostPercent: 0 }, observedAt: this.now(),
     }));
+  }
+  async valueHoldings(_assets, holdings) {
+    return new Map(holdings.filter((row) => !this.noQuote.has(row.token)).map((row) =>
+      [holdingKey(row.token, row.quantity), { valueMicros: row.quantity * this.prices[row.token] * USD / ONE, observedAt: this.now() }]));
   }
   async quote(direction, token, amountIn) {
     if (this.noQuote.has(token)) return null;
@@ -228,7 +233,7 @@ test("a stopping agent retires once it holds nothing, and stays STOPPING while a
 
 test("a holding that cannot be priced keeps its last value and is reported when it cannot be sold", async () => {
   const kept = holding(B, "BBB", 500);
-  const { store, run } = setup([{ agent: agent({ status: "STOPPING" }), positions: [kept] }], { market: { unpriced: new Set([B]) } });
+  const { store, run } = setup([{ agent: agent({ status: "STOPPING" }), positions: [kept] }], { market: { unpriced: new Set([B]), noQuote: new Set([B]) } });
   await run();
   assert.deepEqual(store.decisions[0].positions, [kept]);
   assert.deepEqual(store.decisions[0].missed, ["Wanted to sell BBB, but nobody was offering to trade it."]);
@@ -242,4 +247,19 @@ test("a listed stock whose trading cost jumps above 1% leaves the list at once",
   await run();
   assert.equal(store.decisions[0].fills.length, 0);
   assert.equal(store.candidates.some((row) => row.listed), false);
+});
+
+test("a holding nobody sells any more is still valued and sold at its loss limit, even with no other data", async () => {
+  for (const unpriced of [new Set([B]), new Set([A, B])]) {
+    const { store, run } = setup([{ agent: agent({ cashMicros: 9_000n * USD }), positions: [holding(B, "BBB", 900, 1000)] }], { market: { unpriced }, views: [] });
+    assert.equal(await run(), "RAN");
+    assert.deepEqual(store.decisions[0].fills.map((fill) => [fill.ticker, fill.cause]), [["BBB", "LOSS_LIMIT"]]);
+  }
+});
+
+test("a stock without a reference price is not traded, and the reason says why", async () => {
+  const assets = [{ tokenContractAddress: A, underlyingTicker: "AAA", referencePrice: null }];
+  const { store, run } = setup([{ agent: agent() }], { market: { loadAssets: async () => assets } });
+  await run();
+  assert.deepEqual(store.decisions[0].missed, ["Wanted to buy AAA, but its price could not be checked."]);
 });

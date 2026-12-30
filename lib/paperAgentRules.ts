@@ -4,6 +4,7 @@ import {
   MIN_ORDER_MICROS,
   NETWORK_COST_MICROS,
   RISK_LIMITS,
+  type HoldingValue,
   type PaperAgent,
   type PlannedOrder,
   type Position,
@@ -16,13 +17,10 @@ export function accountValue(agent: Pick<PaperAgent, "cashMicros">, positions: P
 }
 
 /** Values holdings at what they could be sold for. Without a fresh price the last value stands. */
-export function revalue(positions: Position[], snapshots: StockSnapshot[], now: number): Position[] {
-  const byToken = indexByToken(snapshots);
+export function revalue(positions: Position[], values: Map<string, HoldingValue>): Position[] {
   return positions.map((position) => {
-    const snapshot = byToken.get(position.token.toLowerCase());
-    if (!snapshot) return position;
-    const lastValueMicros = position.quantity * snapshot.sellPriceMicros / 10n ** BigInt(position.tokenDecimals);
-    return { ...position, lastValueMicros, valuedAt: now };
+    const value = values.get(holdingKey(position.token, position.quantity));
+    return value ? { ...position, lastValueMicros: value.valueMicros, valuedAt: value.observedAt } : position;
   });
 }
 
@@ -38,8 +36,8 @@ export function planOrders(input: {
   /** Orders already made today, not counting loss-limit and stop sells. */
   ordersToday: number;
   now: number;
-  /** Stocks already sold in this cycle, which must not be bought straight back. */
-  soldTokens?: string[];
+  /** Stocks already sold in this cycle, which must not be bought straight back. Tickers, because two issuers can offer one stock. */
+  soldTickers?: string[];
 }): { orders: PlannedOrder[]; summary: string } {
   const { agent, positions, views } = input;
   if (agent.status === "PAUSED") return { orders: [], summary: "Paused, so nothing was traded." };
@@ -69,7 +67,7 @@ export function planOrders(input: {
     }
   }
 
-  const buy = planBuy(input, new Set([...orders.map((order) => order.token), ...(input.soldTokens ?? [])].map(lower)), ordersLeft);
+  const buy = planBuy(input, new Set([...orders.map((order) => order.ticker), ...(input.soldTickers ?? [])].map(stockName)), ordersLeft);
   if (typeof buy === "string") return { orders, summary: buy };
   return { orders: [...orders, buy], summary: buy.reason };
 }
@@ -95,7 +93,7 @@ function planBuy(
     const token = view.token.toLowerCase();
     const snapshot = snapshots.get(token);
     return view.action === "BUY" && view.confidence >= limits.minConfidence && snapshot &&
-      !sold.has(token) && (!allowed || allowed.has(token)) ? [{ view, snapshot }] : [];
+      !sold.has(stockName(snapshot.ticker)) && (!allowed || allowed.has(token)) ? [{ view, snapshot }] : [];
   });
   if (wanted.length === 0) return "Nothing looked good enough to buy.";
   const open = wanted.filter(({ snapshot }) => snapshot.tradable);
@@ -108,7 +106,9 @@ function planBuy(
   const spendable = agent.cashMicros - NETWORK_COST_MICROS;
   if (spendable < MIN_ORDER_MICROS) return "Not enough cash left for a new buy.";
   for (const { view, snapshot } of open) {
-    const heldValue = positions.find((position) => lower(position.token) === lower(snapshot.token))?.lastValueMicros ?? 0n;
+    const heldValue = positions
+      .filter((position) => stockName(position.ticker) === stockName(snapshot.ticker))
+      .reduce((total, position) => total + position.lastValueMicros, 0n);
     const room = value * BigInt(limits.maxStockPercent) / 100n - heldValue;
     const amountIn = [value * BigInt(limits.orderPercent) / 100n, room, spendable].reduce((a, b) => (b < a ? b : a));
     if (amountIn >= MIN_ORDER_MICROS) {
@@ -126,10 +126,19 @@ function cost(snapshot: StockSnapshot): number {
   return snapshot.facts.roundTripCostPercent ?? Number.POSITIVE_INFINITY;
 }
 
+function stockName(ticker: string): string {
+  return ticker.trim().toUpperCase();
+}
+
 function lower(value: string): string {
   return value.toLowerCase();
 }
 
 function indexByToken<T extends { token: string }>(rows: T[]): Map<string, T> {
   return new Map(rows.map((row) => [row.token.toLowerCase(), row]));
+}
+
+/** Two agents holding the same amount of a stock share one valuation. */
+export function holdingKey(token: string, quantity: bigint): string {
+  return `${token.toLowerCase()}:${quantity}`;
 }

@@ -108,3 +108,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build worker image
         run: docker build --file Dockerfile.agent-worker --tag wolv-agent-worker:ci .
+      - name: Pretend-money worker starts and asks for its settings
+        run: |
+          output=$(docker run --rm --network none wolv-agent-worker:ci node --conditions=react-server --experimental-strip-types worker/paperWorker.ts 2>&1) && exit 1
+          echo "$output"
+          grep -q WOLV_PAPER_AGENTS_ENABLED <<< "$output"

@@ -7,7 +7,9 @@ with its reasons. It holds no wallet key and cannot send a transaction.
 ## Deploy
 
 1. Create a service from this repository using `Dockerfile.agent-worker`.
-2. Set the start command to `pnpm paper:worker`. The image's default command starts the testnet agent instead.
+2. Set the start command to `node --conditions=react-server --experimental-strip-types worker/paperWorker.ts`.
+   The image's default command starts the testnet agent instead. Do not use `pnpm paper:worker` here: it may
+   need to download pnpm at each start, and it can hide the stop signal the worker uses to finish cleanly.
 3. Run **one** instance. A second one is safe, because the database lets only one worker claim each cycle,
    but it does no useful work.
 4. Set the variables below. Do not copy them from the testnet agent's service: that one holds a wallet key,

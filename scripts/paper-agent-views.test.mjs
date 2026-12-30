@@ -95,3 +95,16 @@ test("the request holds tickers and facts only: no token address", async () => {
   const sent = JSON.parse(JSON.parse(body).messages[1].content);
   assert.deepEqual(sent, { stocks: [{ ticker: "AAA", facts: { change24hPercent: -4, change7dPercent: 2, gapPercent: -1, roundTripCostPercent: 0.1 } }] });
 });
+
+test("two issuers' tokens for one stock get separate labels, and an unlabelled answer applies to neither", async () => {
+  const pair = [snap(1, "NVDA", { gapPercent: 3 }), snap(2, "NVDA", { gapPercent: -4 })];
+  let sent;
+  const answer = (...views) => requestViews("GAP_FINDER", pair, { fetchImpl: async (_url, init) => {
+    sent = JSON.parse(JSON.parse(init.body).messages[1].content);
+    return reply(json(...views))();
+  } });
+  const views = await answer(entry("NVDA (1)", { action: "SELL" }), entry("NVDA (2)"));
+  assert.deepEqual(sent.stocks.map((stock) => stock.ticker), ["NVDA (1)", "NVDA (2)"]);
+  assert.deepEqual(views.map((view) => [view.token, view.action]), [[token(1), "SELL"], [token(2), "BUY"]]);
+  assert.deepEqual((await answer(entry("NVDA"))).map((view) => view.action), ["WAIT", "WAIT"]);
+});

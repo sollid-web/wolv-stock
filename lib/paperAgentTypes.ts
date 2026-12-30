@@ -31,6 +31,8 @@ export type StockSnapshot = {
   observedAt: number;
 };
 
+/** What one whole holding could be sold for. */
+export type HoldingValue = { valueMicros: bigint; observedAt: number };
 export type StockView = {
   token: string;
   action: "BUY" | "SELL" | "WAIT";

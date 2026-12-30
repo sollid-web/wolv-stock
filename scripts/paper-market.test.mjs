@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { holdingKey } from "../lib/paperAgentRules.ts";
 import { BinanceApiError } from "../lib/binanceRequest.ts";
 import { changePercent, chooseList, LEVERAGED_TICKERS, PaperMarket } from "../services/paperMarket.ts";
 
@@ -155,4 +156,52 @@ test("a token that is refused, has no buyer, or is priced far from its reference
   const assets = [1, 2, 3, 4].map((n) => asset(n, `T${n}`));
   const rows = await market({ back }).snapshot(assets, assets.map((row) => row.tokenContractAddress), new Map());
   assert.deepEqual(rows.map((row) => row.ticker), ["T4"]);
+});
+
+test("a stock that can never be priced fails the cost test instead of holding a list place", async () => {
+  const assets = [asset(1, "NOREF", { referencePrice: null }), asset(2, "FAR", { referencePrice: "200" }), asset(3, "GOOD")];
+  const known = [candidate(1, "NOREF", 99.9, { listed: true }), candidate(2, "FAR", 99.9, { listed: true })];
+  const rows = await market().testCandidates(assets, known);
+  assert.deepEqual(chooseList(rows), [address(3)]);
+});
+
+test("a stock that loses its reference price leaves the list without waiting for its turn to be tested", async () => {
+  const assets = Array.from({ length: 45 }, (_, i) => asset(i + 1, `T${i + 1}`, i === 44 ? { referencePrice: null } : {}));
+  const rows = await market().testCandidates(assets, [candidate(45, "T45", 99.9, { listed: true, lastTestedAt: NOW })]);
+  assert.equal(rows.find((row) => row.ticker === "T45").returnedMicros, null);
+});
+
+test("the same token listed twice in the catalogue counts once", async () => {
+  const mixed = `0x${"Ab".repeat(20)}`;
+  const assets = [asset(1, "AAA", { tokenContractAddress: mixed }), asset(1, "AAA", { tokenContractAddress: mixed.toLowerCase() })];
+  assert.equal((await market({ assets }).loadAssets()).length, 1);
+});
+
+test("a holding is valued by a quote for its whole amount, even when nobody sells the stock any more", async () => {
+  const calls = [];
+  const back = (_token, buying) => (buying ? refusal(40374) : 450);
+  const quantity = 5n * 10n ** 18n;
+  const holding = { token: address(1), quantity, ticker: "AAA" };
+  const values = await market({ back, calls }).valueHoldings([asset(1, "AAA")], [holding, holding]);
+  assert.deepEqual([...values], [[holdingKey(address(1), quantity), { valueMicros: 450_000_000n, observedAt: NOW }]]);
+  assert.deepEqual(calls.map((call) => call.amount), [quantity.toString()], "one request for equal holdings");
+});
+
+test("a holding is not valued from a broken, refused or missing price", async () => {
+  const holding = (n) => ({ token: address(n), quantity: 10n ** 18n, ticker: `T${n}` });
+  const back = (token) => token === address(1) ? 7.78 : token === address(2) ? refusal(42900) : token === address(3) ? refusal(40374) : 99.9;
+  const assets = [1, 2, 3].map((n) => asset(n, `T${n}`)).concat(asset(4, "T4", { referencePrice: null }));
+  assert.equal((await market({ back }).valueHoldings(assets, [1, 2, 3, 4, 5].map(holding))).size, 0);
+});
+
+test("a slow catalogue is asked for again, three times at most", async () => {
+  const flaky = (failures) => {
+    let calls = 0;
+    const get = async (...args) => { calls += 1; if (calls <= failures) throw new Error("timeout"); return fakeGet({ assets: [asset(1, "AAA")] })(...args); };
+    return { market: new PaperMarket(get, () => NOW), calls: () => calls };
+  };
+  assert.equal((await flaky(2).market.loadAssets()).length, 1);
+  const down = flaky(9);
+  await assert.rejects(down.market.loadAssets(), /timeout/);
+  assert.equal(down.calls(), 3);
 });
