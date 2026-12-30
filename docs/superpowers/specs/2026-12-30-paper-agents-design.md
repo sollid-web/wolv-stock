@@ -1,6 +1,6 @@
 # Paper agents: one autonomous system across the whole site
 
-Status: draft, awaiting owner approval. Nothing here is built yet.
+Status: approved by the owner on 30 Dec 2026, then amended the same day with measured data (marked *Amended*). Nothing here is built yet.
 
 ## Intent
 
@@ -61,7 +61,10 @@ A new worker runs this cycle every 15 minutes:
 
 ### Tradable list
 
-- Up to 20 stock tokens, recalculated daily: spot-eligible, highest volume, and losing no more than 1% when 100 USDT is bought and sold straight back.
+- Up to 20 stock tokens that are spot-eligible and lose no more than 1% when 100 USDT is bought and sold straight back.
+- *Amended:* ranked by lowest trading cost, not volume. Only 1 of the top 45 by volume passed. 35 of 40 `bstock` tokens passed; 0 of 96 sampled `ondo` tokens did (30 Dec, US pre-market).
+- *Amended:* each cycle tests 40 candidates, so all 480 or so are retested about every 3 hours. A listed token stays while it keeps passing.
+- *Amended:* leveraged funds are excluded by ticker as well as by name, because TQQQ passes the site's name filter.
 - One issuer per ticker: the cheaper one to trade in and out of.
 - A held stock that drops off the list can still be sold.
 
@@ -73,6 +76,8 @@ A new worker runs this cycle every 15 minutes:
 | Trend follower | Steady strength over a day and a week |
 | Gap finder | Token price below its reference price |
 
+*Amended:* Binance price history for these tokens is patchy (newest point 1 to 27 days old), so 24-hour and 7-day changes come from our own snapshots. Dip buyer and Trend follower cannot buy until 24 hours of snapshots exist. Gap finder can act at once.
+
 ### Limits
 
 | Rule | Careful | Balanced | Bold |
@@ -81,6 +86,8 @@ A new worker runs this cycle every 15 minutes:
 | Order size, share of account value | 3% | 5% | 10% |
 | Most in one stock | 10% | 20% | 30% |
 | Sell if a holding falls by | 5% | 8% | 12% |
+
+Loss-limit sells do not count towards the 10-order limit. The smallest order is 10 USDT.
 
 Same for all: starts with 10,000 pretend USDT; at most 10 orders a day; no new buys for the rest of the UTC day after a 5% daily loss; no buys when a market is paused or closed; no borrowing or short selling. The owner also picks which stocks are allowed (default: the whole list).
 
@@ -177,5 +184,5 @@ Each stage is its own reviewed pull request and is useful alone.
 
 ## Not yet known
 
-- Binance's rate limit for this key, which the website also uses. Stage 1 starts at 2 requests a second and measures.
-- Whether 20 stocks pass the 1% cost test. If fewer pass, the list is shorter; the test is not loosened.
+- Binance's exact rate limit for this key, which the website also uses. Refusals (code 42900) appeared at about 4 requests a second, so the worker stays at 2 and backs off when refused.
+- Whether `ondo` tokens become tradable during US market hours. The rotating test will show it.
