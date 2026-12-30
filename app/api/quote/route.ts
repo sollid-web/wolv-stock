@@ -14,6 +14,7 @@ export async function GET(request: Request) {
         getAssetList: getRWATokenList,
         isSpotToken: isSpotRwaTokenAddress,
         store: getDefaultBrowserTradeIntentStore,
+        onError: (error) => console.error("Browser trade quote failed:", error instanceof Error ? error.message : String(error)),
     });
     if (result.status >= 500) console.error("Browser trade quote unavailable:", result.body.code ?? result.body.error);
     return NextResponse.json(result.body, {

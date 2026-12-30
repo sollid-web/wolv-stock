@@ -27,6 +27,8 @@ export type BrowserTradeQuoteDependencies = {
     store: BrowserTradeIntentStorePort | (() => BrowserTradeIntentStorePort)
     now?: () => number
     createExecutionId?: () => string
+    /** Receives the underlying cause of a failed quote for server logs; it is never sent to the client. */
+    onError?: (error: unknown) => void
 }
 
 export class BrowserTradeQuoteError extends Error {
@@ -63,14 +65,16 @@ export async function createBrowserTradeQuote(
     if (!amount || BigInt(amount) < MINIMUM_ORDER_WEI) {
         throw new BrowserTradeQuoteError("INVALID_INPUT", `Minimum order amount is ${MINIMUM_ORDER_USDT} USDT (approximately $${MINIMUM_ORDER_USDT}).`, 400)
     }
-    const store = typeof dependencies.store === "function" ? dependencies.store() : dependencies.store
     if (!await dependencies.isSpotToken(input.toToken)) {
         throw new BrowserTradeQuoteError("UNSUPPORTED_TOKEN", "Only supported spot tokenized assets can be quoted", 400)
     }
 
+    let store: BrowserTradeIntentStorePort
     try {
+        store = typeof dependencies.store === "function" ? dependencies.store() : dependencies.store
         await store.initialize()
-    } catch {
+    } catch (error) {
+        dependencies.onError?.(error)
         throw new BrowserTradeQuoteError(
             "STORE_UNAVAILABLE",
             "Durable trade-intent storage is unavailable; quote retrieval is disabled.",
@@ -201,7 +205,8 @@ export async function createBrowserTradeQuote(
     }
     try {
         await store.create(intent)
-    } catch {
+    } catch (error) {
+        dependencies.onError?.(error)
         throw new BrowserTradeQuoteError(
             "STORE_UNAVAILABLE",
             "Durable trade-intent storage is unavailable; quote retrieval is disabled.",
@@ -262,21 +267,44 @@ export async function handleBrowserTradeQuoteRequest(
                 body: { error: `Minimum order amount is ${MINIMUM_ORDER_USDT} USDT (approximately $${MINIMUM_ORDER_USDT}).` },
             }
         }
-        const upstream = describeUpstreamError(error)
-        return {
-            status: upstream ? 503 : 502,
-            body: upstream
-                ? { error: "The quote provider is temporarily unavailable. No trade was created.", code: "QUOTE_PROVIDER_UNAVAILABLE" }
-                : { error: "The quote provider returned an invalid response. No trade was created.", code: "QUOTE_PROVIDER_INVALID_RESPONSE" },
-        }
+        dependencies.onError?.(error)
+        return describeProviderFailure(error)
     }
 }
 
-function describeUpstreamError(error: unknown): string | null {
-    if (!(error instanceof Error)) return null
-    if (error.name === "TimeoutError" || error.name === "AbortError" || /fetch failed|timed out/i.test(error.message)) return "transient"
-    if (/Binance Web3 API returned invalid JSON|Binance RWA token-list unavailable/i.test(error.message)) return "transient"
-    return null
+/** The wording is matched by tradeErrorMessage in lib/tradeReadiness.ts to choose the user's next step. */
+function describeProviderFailure(error: unknown): { status: number; body: { error: string; code: string } } {
+    const message = error instanceof Error ? error.message : ""
+    const apiCode = /^API error (\d+):/i.exec(message)?.[1]
+    if (apiCode === "40374") {
+        return {
+            status: 409,
+            body: { error: "Insufficient liquidity for this amount right now. No trade was created.", code: "INSUFFICIENT_LIQUIDITY" },
+        }
+    }
+    if (apiCode === "42900" || apiCode === "429") {
+        return {
+            status: 429,
+            body: { error: "The quote provider's rate limit was reached. No trade was created.", code: "QUOTE_RATE_LIMITED" },
+        }
+    }
+    if (isTransientFailure(error) || /^5\d\d$/.test(apiCode ?? "")) {
+        return {
+            status: 503,
+            body: { error: "The quote provider is temporarily unavailable. No trade was created.", code: "QUOTE_PROVIDER_UNAVAILABLE" },
+        }
+    }
+    return {
+        status: 502,
+        body: { error: "The quote provider returned an invalid response. No trade was created.", code: "QUOTE_PROVIDER_INVALID_RESPONSE" },
+    }
+}
+
+function isTransientFailure(error: unknown): boolean {
+    return error instanceof Error && (
+        error.name === "TimeoutError" || error.name === "AbortError" ||
+        /fetch failed|timed out|Binance Web3 API returned invalid JSON|Binance RWA token-list unavailable/i.test(error.message)
+    )
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

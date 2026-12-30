@@ -1,3 +1,4 @@
+import { tradeErrorMessage } from "../lib/tradeReadiness.ts";
 import assert from "node:assert/strict";
 import test, { after, before } from "node:test";
 import { encodeFunctionData } from "viem";
@@ -206,6 +207,43 @@ test("mocked quote API handler returns no-store-ready success and explicit error
   const failed = await handleBrowserTradeQuoteRequest(new Request(url), dependencies(failingStore).values);
   assert.equal(failed.status, 503);
   assert.match(failed.body.error, /storage is unavailable/i);
+});
+
+test("quote failures tell the user what actually went wrong", async (t) => {
+  const url = `https://wolv.test/api/quote?toToken=${TOKEN}&amount=${AMOUNT}&userWalletAddress=${WALLET}`;
+  const providerError = (message) => ({ getQuote: async () => { throw new Error(message); } });
+  for (const [label, overrides, status, code, shown] of [
+    ["no liquidity", providerError("API error 40374: Insufficient liquidity"), 409, "INSUFFICIENT_LIQUIDITY", /No market maker is quoting/],
+    ["provider rate limit", providerError("API error 42900: Too many requests"), 429, "QUOTE_RATE_LIMITED", /quote service is busy/],
+    ["HTTP rate limit", providerError("API error 429: Too Many Requests"), 429, "QUOTE_RATE_LIMITED", /quote service is busy/],
+    ["provider outage", providerError("API error 503: Service Unavailable"), 503, "QUOTE_PROVIDER_UNAVAILABLE", /taking too long/],
+    ["storage not configured", { store: () => { throw new BrowserTradeIntentStoreError("NOT_CONFIGURED"); } }, 503, "STORE_UNAVAILABLE", /storage is unavailable/],
+    ["unrecognised provider error", providerError("API error 40001: Bad parameter"), 502, "QUOTE_PROVIDER_INVALID_RESPONSE", /invalid response/],
+  ]) {
+    await t.test(label, async () => {
+      const errors = [];
+      const response = await handleBrowserTradeQuoteRequest(
+        new Request(url),
+        dependencies(new MemoryTradeStore(), { ...overrides, onError: (error) => errors.push(error) }).values,
+      );
+      assert.equal(response.status, status);
+      assert.equal(response.body.code, code);
+      assert.match(tradeErrorMessage(new Error(response.body.error), "fallback"), shown);
+      assert.equal(errors.length, 1);
+    });
+  }
+});
+
+test("an unsupported token is reported as such even when storage is not configured", async () => {
+  const response = await handleBrowserTradeQuoteRequest(
+    new Request(`https://wolv.test/api/quote?toToken=${TOKEN}&amount=${AMOUNT}&userWalletAddress=${WALLET}`),
+    dependencies(null, {
+      store: () => { throw new BrowserTradeIntentStoreError("NOT_CONFIGURED"); },
+      isSpotToken: async () => false,
+    }).values,
+  );
+  assert.equal(response.status, 400);
+  assert.equal(response.body.code, "UNSUPPORTED_TOKEN");
 });
 
 test("storage and input guards run before any provider quote request", async (t) => {

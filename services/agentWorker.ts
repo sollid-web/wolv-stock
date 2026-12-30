@@ -59,6 +59,7 @@ export type AgentCycleReason =
     | "RPC_FAILURE"
     | "WORKER_PANIC_STOP"
     | "BUNDLER_MEMPOOL_REJECTED"
+    | "USEROP_SUBMISSION_UNCERTAIN"
     | "ONCHAIN_EXECUTION_REVERTED"
     | "USEROP_RECEIPT_TIMEOUT"
 
@@ -509,7 +510,7 @@ export class AgentWorker {
         }
 
         this.record(telemetry("VALIDATOR_PASS", undefined, quote.priceImpactBps))
-        this.consecutiveFailures = 0
+        const failuresBeforeExecution = this.consecutiveFailures
         try {
             const intent: AgentExecutionIntent = {
                 strategyId: strategy.id,
@@ -529,8 +530,11 @@ export class AgentWorker {
             if (generation !== this.generation || this.halted) return
             this.pendingIntent = intent
             await this.dependencies.onIntent?.(intent)
+            this.consecutiveFailures = 0
         } catch (error) {
             if (generation !== this.generation || this.halted) return
+            // The executor already recorded and counted this failure through reportExecutionFailure.
+            if (this.consecutiveFailures > failuresBeforeExecution) return
             await this.failCycle(strategy, timestamp, "RPC_FAILURE", error, market, validator)
         }
     }
@@ -610,7 +614,7 @@ export class AgentWorker {
         strategyId: string,
         reasonCode: Extract<
             AgentCycleReason,
-            "BUNDLER_MEMPOOL_REJECTED" | "ONCHAIN_EXECUTION_REVERTED" | "USEROP_RECEIPT_TIMEOUT" | "RPC_FAILURE"
+            "BUNDLER_MEMPOOL_REJECTED" | "USEROP_SUBMISSION_UNCERTAIN" | "ONCHAIN_EXECUTION_REVERTED" | "USEROP_RECEIPT_TIMEOUT" | "RPC_FAILURE"
         >,
         detail: string
     ) {

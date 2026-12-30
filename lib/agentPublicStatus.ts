@@ -52,6 +52,7 @@ export const DECISION_LABELS: Record<string, string> = {
   RPC_FAILURE: "Market data or network read failed",
   WORKER_PANIC_STOP: "Worker stopped itself after repeated failures",
   BUNDLER_MEMPOOL_REJECTED: "Rejected by the bundler before execution",
+  USEROP_SUBMISSION_UNCERTAIN: "Submission unconfirmed; stopped until the owner checks it",
   ONCHAIN_EXECUTION_REVERTED: "On-chain execution reverted",
   USEROP_RECEIPT_TIMEOUT: "Submitted; receipt not yet confirmed",
 };
