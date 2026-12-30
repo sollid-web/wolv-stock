@@ -7,6 +7,7 @@
     "build": "next build --turbopack",
     "start": "next start",
     "agent:worker": "node --conditions=react-server --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types worker/agentWorker.ts",
+    "paper:worker": "node --conditions=react-server --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types worker/paperWorker.ts",
     "lint": "eslint",
     "deploy:testnet-policy": "node scripts/deploy-policy-validator.mjs",
     "configure:testnet-policy": "node --experimental-strip-types scripts/configure-policy-account.mjs",
