@@ -2,6 +2,9 @@ import "server-only";
 import { unstable_cache } from "next/cache";
 import { isRwaAssetListResponse } from "./rwaAssetResponse";
 import { makeBinanceAuthHeaders } from "./binanceAuth";
+import { BINANCE_BASE_URL, BINANCE_TIMEOUT_MS, BinanceApiError, readBinanceResponse } from "./binanceRequest";
+
+export { BinanceApiError };
 
 let lastCall = 0;
 let rateLimitQueue: Promise<void> = Promise.resolve();
@@ -15,29 +18,11 @@ async function rateLimit() {
   await scheduled;
 }
 
-const BASE_URL = "https://web3.binance.com/build";
-const UPSTREAM_TIMEOUT_MS = 10_000;
 const BSC_USDT_ADDRESS = "0x55d398326f99059fF775485246999027B3197955";
 const EVM_ADDRESS_PATTERN = /^0x[a-fA-F0-9]{40}$/;
 const DECIMAL_INTEGER_PATTERN = /^\d{1,78}$/;
 const DECIMAL_AMOUNT_PATTERN = /^\d{1,78}(?:\.\d{1,36})?$/;
 const UINT256_MAX = (BigInt(1) << BigInt(256)) - BigInt(1);
-
-export class BinanceApiError extends Error {
-  readonly code: number | null;
-  readonly httpStatus: number;
-
-  constructor(
-    message: string,
-    code: number | null,
-    httpStatus: number,
-  ) {
-    super(message);
-    this.name = "BinanceApiError";
-    this.code = code;
-    this.httpStatus = httpStatus;
-  }
-}
 
 export type UnsignedEvmTransaction = {
   from: string;
@@ -111,9 +96,9 @@ async function get(path: string, params: Record<string, string> = {}, noStore = 
     ...(noStore ? { "Cache-Control": "no-store" } : {}),
   };
   await rateLimit();
-  const res = await fetch(`${BASE_URL}${fullPath}`, {
+  const res = await fetch(`${BINANCE_BASE_URL}${fullPath}`, {
     headers,
-    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    signal: AbortSignal.timeout(BINANCE_TIMEOUT_MS),
     ...(noStore ? { cache: "no-store" as const } : { next: { revalidate: 60 } }),
   });
   return readBinanceResponse(res);
@@ -127,39 +112,14 @@ async function post(path: string, payload: unknown): Promise<Record<string, unkn
     "Cache-Control": "no-store",
   };
   await rateLimit();
-  const res = await fetch(`${BASE_URL}${path}`, {
+  const res = await fetch(`${BINANCE_BASE_URL}${path}`, {
     method: "POST",
     headers,
     body,
-    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    signal: AbortSignal.timeout(BINANCE_TIMEOUT_MS),
     cache: "no-store",
   });
   return readBinanceResponse(res);
-}
-
-async function readBinanceResponse(response: Response): Promise<Record<string, unknown>> {
-  let body: unknown;
-  try {
-    body = await response.json();
-  } catch {
-    throw new BinanceApiError("Binance Web3 API returned invalid JSON.", null, response.status);
-  }
-  if (!isRecord(body)) {
-    throw new BinanceApiError("Binance Web3 API returned an invalid response envelope.", null, response.status);
-  }
-  const code = typeof body.code === "number" && Number.isInteger(body.code) ? body.code : null;
-  if (!response.ok || (code !== null && code !== 0) ||
-    (code === null && body.success !== true)) {
-    const message = typeof body.msg === "string" && body.msg.length <= 1_000
-      ? body.msg
-      : response.statusText || "Request failed";
-    throw new BinanceApiError(
-      `API error ${code ?? response.status}: ${message}`,
-      code,
-      response.status,
-    );
-  }
-  return body;
 }
 
 export async function simulateBscTransaction(
