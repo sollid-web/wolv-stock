@@ -109,7 +109,8 @@ export async function createBrowserTradeQuote(
     const outputAmount = toTokenAmount ? normalizeUint256(toTokenAmount) : null
     if (
         quote.binanceChainId !== "56" ||
-        quote.executionMode !== "RFQ" ||
+        // Both kinds are prices only: every purchase route still refuses to run.
+        (quote.executionMode !== "RFQ" && quote.executionMode !== "SWAP") ||
         !matchesTokenAddress(providerFromToken?.tokenContractAddress, BSC_USDT_ADDRESS) ||
         !matchesTokenAddress(providerToToken?.tokenContractAddress, input.toToken) ||
         typeof providerFromToken?.decimal !== "string" ||
